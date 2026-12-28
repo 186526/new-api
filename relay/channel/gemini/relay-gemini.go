@@ -235,6 +235,9 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			status.RecordError(geminiTruncatedStreamError)
 		}
 		status.MarkIncomplete(geminiTruncatedStreamError)
+		if failure := service.EmptyStreamRefusal(c, info); failure != nil {
+			return nil, failure
+		}
 		return usage, nil
 	}
 
@@ -366,6 +369,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
+		service.PreserveReasoning(info, &geminiResponse, fullTextResponse)
 		responseBody, err = common.Marshal(fullTextResponse)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
@@ -375,6 +379,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
+		service.PreserveReasoning(info, &geminiResponse, convertResult.Value)
 		claudeRespStr, err := common.Marshal(convertResult.Value)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

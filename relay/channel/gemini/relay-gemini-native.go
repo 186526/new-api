@@ -175,6 +175,9 @@ func GeminiTextGenerationStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		logger.LogWarn(c, common.LogText("Gemini native stream write failed after the delivered terminal frame"))
 		return usage, nil
 	}
+	if err == nil {
+		err = service.EmptyStreamRefusal(c, info)
+	}
 	return usage, err
 }
 

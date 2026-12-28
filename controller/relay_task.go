@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,12 @@ func RelayTask(c *gin.Context) {
 	}
 
 	outcome, taskErr := executeTaskSubmission(c, relayInfo)
+	if c.Writer.Written() {
+		if taskErr != nil {
+			service.RecordRequestPolicyTermination(c, taskSubmissionAPIError(taskErr))
+		}
+		return
+	}
 	if taskErr != nil {
 		respondTaskSubmissionError(c, taskErr)
 		return
@@ -108,10 +115,8 @@ func RelayTask(c *gin.Context) {
 }
 
 // executeTaskSubmission owns the retry, billing, and persistence lifecycle.
-// It deliberately performs no client response writes so JSON and protocol
-// presenters share the same durable task barrier. Its cancellation semantics
-// come from c.Request.Context: native task endpoints use the client context,
-// while the Responses bridge supplies an independently bounded context.
+// JSON and protocol presenters share a durable task barrier. Native plugin
+// streams can deliver output before the final usage is available.
 func executeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (*taskSubmissionOutcome, *taskdto.TaskError) {
 	return executeTaskSubmissionWith(c, relayInfo, relay.RelayTaskSubmit)
 }
@@ -130,9 +135,10 @@ func executeTaskSubmissionWith(
 	var result *relay.TaskSubmitResult
 	var taskErr *taskdto.TaskError
 	durable := false
+	streamed := false
 	stage := "start"
 	defer func() {
-		if !durable && relayInfo.Billing != nil {
+		if !durable && !streamed && relayInfo.Billing != nil {
 			diagnostics.refund(stage)
 			relayInfo.Billing.Refund(c)
 		}
@@ -205,6 +211,22 @@ func executeTaskSubmissionWith(
 
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
+		if _, native := c.Get(pluginruntime.ContextKeyPinnedRoute); native && c.Writer.Written() {
+			if taskErr != nil {
+				taskErr.NoRetry = true
+			} else if result != nil {
+				// The upstream work has reached the client. A disconnect must
+				// not interrupt its persistence or settlement.
+				streamed = true
+				request := c.Request
+				settlement, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 10*time.Second)
+				defer func() {
+					c.Request = request
+					cancel()
+				}()
+				c.Request = request.WithContext(settlement)
+			}
+		}
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
 			diagnostics.cancelled("after_submit", retryParam.GetRetry()+1)
 			taskErr = service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
@@ -262,11 +284,17 @@ func executeTaskSubmissionWith(
 		diagnostics.reserve("reserve_start", result.Quota)
 		if reserveErr := relayInfo.Billing.Reserve(result.Quota); reserveErr != nil {
 			common.SysError(common.LogText("reserve adjusted task billing error: %s", reserveErr.Error()))
-			taskErr = service.TaskErrorWrapperLocal(errors.New("insufficient quota for adjusted task cost"), string(types.ErrorCodeInsufficientUserQuota), http.StatusForbidden)
-			diagnostics.failed("reserve", "insufficient_quota", taskErr, false)
-			return nil, taskErr
+			if !streamed {
+				taskErr = service.TaskErrorWrapperLocal(errors.New("insufficient quota for adjusted task cost"), string(types.ErrorCodeInsufficientUserQuota), http.StatusForbidden)
+				diagnostics.failed("reserve", "insufficient_quota", taskErr, false)
+				return nil, taskErr
+			}
+			// A refused adjustment cannot authorize spending above a hard budget.
+			result.Quota = min(result.Quota, relayInfo.Billing.GetPreConsumedQuota())
+			relayInfo.PriceData.Quota = result.Quota
+		} else {
+			diagnostics.reserve("reserve_complete", result.Quota)
 		}
-		diagnostics.reserve("reserve_complete", result.Quota)
 	}
 	if requestErr := c.Request.Context().Err(); requestErr != nil {
 		diagnostics.cancelled("before_insert", retryParam.GetRetry()+1)
@@ -345,6 +373,13 @@ func executeTaskSubmissionWith(
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
 		diagnostics.failed("insert", "database_error", taskErr, false)
+		if streamed {
+			if settleErr := service.SettleSubmittedTask(c, relayInfo, result.Quota, walletDebitTransferred); settleErr != nil {
+				common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
+				return nil, taskErr
+			}
+			service.LogTaskConsumption(c, relayInfo, task)
+		}
 		return nil, taskErr
 	}
 	durable = true

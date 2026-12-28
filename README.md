@@ -145,6 +145,7 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 | Routing | Configure model mappings, channel priorities and weights, retries, channel affinity, and multiple upstream keys |
 | Usage and costs | Manage quotas, subscriptions, usage logs, cache accounting, and expression-based pricing for different usage tiers |
 | Access control | Manage users, groups, fine-grained permissions, and API key restrictions; use OAuth/OIDC, passkeys, two-factor authentication, and login session management |
+| Plugin marketplace | Pin Task, Provider and Request versions, manage bindings and compare node revisions. Set `PLUGIN_SHARED_ROUTING=true` on every node to opt into shared task channels and owner-based query routing. See the [runtime boundaries](docs/plugin-api/v1.md#marketplace-and-runtime-bindings). |
 | Asynchronous tasks | Extend image, video, and other task APIs with JavaScript plugins, including task status and output retrieval |
 | Web console | Configure channels and models, inspect usage and audit logs, and try models in the playground; available in English, Simplified Chinese, Traditional Chinese, French, Japanese, Russian, and Vietnamese |
 
@@ -162,7 +163,7 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 
 [RelayKit](./relaykit/README.md) provides request, response, and streaming conversion between the four text protocols. Available features depend on the channel, upstream model, and conversion path; protocol-specific tools and fields may not map exactly. WebSocket support also requires a compatible upstream and channel configuration.
 
-The [gateway policy guide](./docs/gateway-intelligence.md) covers virtual models, request budgets, conditional fetches, upstream health and cache diagnostics. The [administrator replay guide](./docs/gateway-replay.md) covers snapshot capture, offline comparison, live channel replay and cross-version checks.
+The [gateway policy guide](./docs/gateway-intelligence.md) covers virtual models, request budgets, conditional fetches, upstream health and cache diagnostics. It also describes the opt-in rolling budgets, traffic experiments and encrypted exact response cache. The dashboard's model analysis view queries settled Prompt Cache usage at `GET /api/data/prompt-cache` independently of replay capture. The [administrator replay guide](./docs/gateway-replay.md) covers snapshot capture, offline comparison, live channel replay and cross-version checks.
 
 This README describes the current source tree. Check the release notes for the version you deploy.
 
@@ -214,14 +215,7 @@ curl --fail-with-body http://localhost:3000/v1/responses \
 
 ### Docker Compose
 
-The repository's [Compose configuration](./docker-compose.yml) starts **New API + PostgreSQL + Redis** by default. It also contains examples for MySQL and a separate ClickHouse log database.
-
-```bash
-git clone https://github.com/QuantumNous/new-api.git
-cd new-api
-```
-
-Before starting, edit `docker-compose.yml`: replace the database and Redis example passwords in both the services and connection strings, and set a persistent random `SESSION_SECRET` and a distinct random `CRYPTO_SECRET` (generate each one with `openssl rand -hex 32`). The process refuses to start while `CRYPTO_SECRET` is unset; an installation upgraded from a release that defaulted it to `SESSION_SECRET` must set `CRYPTO_SECRET` to that same value to keep its issued task artifact URLs and its auth cache entries valid, and neither variable may keep the example value `random_string`. For an HTTPS console, configure `SESSION_COOKIE_SECURE=true` and `SESSION_COOKIE_TRUSTED_URL` with its exact public HTTPS origin.
+The [Compose configuration](./docker-compose.yml) serves the dashboard and API on port 3000 with matching GHCR images, PostgreSQL, a primary Redis and a separate replay Redis. Follow the [Compose environment and permissions guide](./docs/gateway-operations.md) before starting. Preserve existing signing secrets when upgrading.
 
 ```bash
 docker compose up -d
@@ -255,6 +249,12 @@ For production, put the console behind HTTPS and configure your reverse proxy fo
 Pin an image version from [Releases](https://github.com/QuantumNous/new-api/releases), review its upgrade notes, and back up before upgrading. The `latest` tag follows published builds and can change; migrations and compatibility must be assessed for your existing installation.
 
 <a id="development"></a>
+
+## Gateway operations
+
+In Playground → Chat, select a model and group, open **Model fingerprint**, and click **Start**. The gateway bills up to three normal chat requests and ranks the replies locally with [Dubias](docs/playground-dubias.md). A match is an estimate within the reference bank and cannot verify the upstream model's identity.
+
+See [replay isolation](docs/gateway-replay.md) for the dedicated Redis requirement and read-only transition window, [account invitations](docs/invitations.md) for the opt-in registration flow, [cache attribution and alerts](docs/gateway-intelligence.md) for opt-in hourly notifications, and [gateway operations](docs/gateway-operations.md) for reconciliation, tracing, and plugin limits. The [verification report](docs/gateway-acceptance.md) covers local test results and outstanding release checks. Upgrade the migration owner before other instances. Leave new registration flows off until all nodes understand the pending account states.
 
 ## Development and extensions
 

@@ -36,6 +36,7 @@ type StreamStatus struct {
 	requiresProtocolTerminal bool
 	terminalSeen             bool
 	handlingFailed           bool
+	outputDelivered          bool
 	repairFramePending       bool
 	repairFrameFlushed       bool
 	observation              StreamObservation

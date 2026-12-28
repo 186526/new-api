@@ -16,7 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Plugin, TextareaProps } from 'yace'
+import type { KeyboardEvent } from 'react'
+
+import type { JsonCodeEditorProps } from '../json-code-editor'
+
+type TextareaProps = Pick<
+  HTMLTextAreaElement,
+  'value' | 'selectionStart' | 'selectionEnd'
+>
 
 export type JsonValidationState = {
   isValid: boolean
@@ -34,7 +41,6 @@ export type CursorLocation = {
 }
 
 type ScrollSource = {
-  scrollLeft: number
   scrollTop: number
 }
 
@@ -43,13 +49,13 @@ type TransformLayer = {
 }
 
 type ScrollLayers = {
-  contentLayer: TransformLayer
   lineNumberLayer: TransformLayer
 }
 
 type RequestFrame = (callback: () => void) => number
 
 export type ScrollLayerSynchronizer = {
+  cancel: () => void
   sync: () => void
 }
 
@@ -105,22 +111,89 @@ export function createScrollLayerSynchronizer(
   layers: ScrollLayers,
   requestFrame: RequestFrame = window.requestAnimationFrame
 ): ScrollLayerSynchronizer {
-  let hasPendingFrame = false
+  let frame: number | undefined
 
   return {
+    cancel: () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
+      frame = undefined
+    },
     sync: () => {
-      if (hasPendingFrame) {
+      if (frame !== undefined) {
         return
       }
 
-      hasPendingFrame = true
-      requestFrame(() => {
-        hasPendingFrame = false
-        layers.contentLayer.style.transform = `translate3d(-${source.scrollLeft}px, -${source.scrollTop}px, 0)`
+      frame = requestFrame(() => {
+        frame = undefined
         layers.lineNumberLayer.style.transform = `translate3d(0, -${source.scrollTop}px, 0)`
       })
     },
   }
+}
+
+const pairs = new Map([
+  ['{', '}'],
+  ['[', ']'],
+  ['"', '"'],
+])
+
+function pairInput(input: HTMLTextAreaElement, key: string): boolean {
+  if (!pairs.has(key) && key !== ']' && key !== '}') return false
+  const { value, selectionStart: start, selectionEnd: end } = input
+  const prefix = value.slice(0, start).replaceAll(/\\./g, '')
+  if (prefix.endsWith('\\')) return false
+  const inside = (prefix.match(/"/g)?.length ?? 0) % 2 === 1
+  if (inside && key !== '"') return false
+  if (
+    start === end &&
+    value[start] === key &&
+    (key === '}' || key === ']' || inside)
+  ) {
+    input.setSelectionRange(start + 1, start + 1)
+    return true
+  }
+  const close = pairs.get(key)
+  if (!close || inside) return false
+  input.setRangeText(`${key}${value.slice(start, end)}${close}`, start, end)
+  input.setSelectionRange(start + 1, end + 1)
+  return true
+}
+
+export function editDuringLoad(
+  event: KeyboardEvent<HTMLTextAreaElement>,
+  props: Pick<
+    JsonCodeEditorProps,
+    'disabled' | 'allowMultiple' | 'onChange'
+  > & { onCursorChange: (position: CursorLocation) => void }
+): void {
+  if (
+    event.nativeEvent.isComposing ||
+    (event.shiftKey && (event.key === 'Tab' || event.key === 'Enter')) ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    props.disabled
+  ) {
+    return
+  }
+  const input = event.currentTarget
+  const { value, selectionStart, selectionEnd } = input
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    input.setRangeText('  ', selectionStart, selectionEnd, 'end')
+  } else if (event.key === 'Enter') {
+    const next = props.allowMultiple
+      ? newlineInString(input)
+      : applyJsonSmartEnter(value, selectionStart, selectionEnd)
+    if (!next) return
+    event.preventDefault()
+    input.value = next.value
+    input.setSelectionRange(next.selectionStart, next.selectionEnd)
+  } else if (pairInput(input, event.key)) {
+    event.preventDefault()
+  } else return
+  if (input.value !== value) props.onChange(input.value)
+  props.onCursorChange(getCursorLocation(input.value, input.selectionStart))
 }
 
 export function applyJsonSmartEnter(
@@ -165,32 +238,6 @@ export function applyJsonSmartEnter(
   }
 }
 
-export function jsonSmartEnter(): Plugin {
-  return (props, event) => {
-    if (event.type !== 'keydown') {
-      return undefined
-    }
-
-    const keyboardEvent = event as KeyboardEvent
-    if (keyboardEvent.key !== 'Enter') {
-      return undefined
-    }
-
-    const nextProps = applyJsonSmartEnter(
-      props.value,
-      props.selectionStart,
-      props.selectionEnd
-    )
-
-    if (!nextProps) {
-      return undefined
-    }
-
-    event.preventDefault()
-    return nextProps
-  }
-}
-
 function getLineIndent(value: string, cursor: number): string {
   const lineStart = value.lastIndexOf('\n', cursor - 1) + 1
 
@@ -199,25 +246,15 @@ function getLineIndent(value: string, cursor: number): string {
 
 // Inside one JSON string a line break is always an escaped `\n`, so Enter can
 // keep the caret's indentation without leaving an unescaped line in the draft.
-export function newlineInString(): Plugin {
-  return (props, event) => {
-    if (event.type !== 'keydown') {
-      return undefined
-    }
-    const keyboardEvent = event as KeyboardEvent
-    if (keyboardEvent.key !== 'Enter' || keyboardEvent.shiftKey) {
-      return undefined
-    }
-    const indent = getLineIndent(props.value, props.selectionStart)
-    const insert = `\\n${indent}`
-    event.preventDefault()
-    return {
-      value:
-        props.value.slice(0, props.selectionStart) +
-        insert +
-        props.value.slice(props.selectionEnd),
-      selectionStart: props.selectionStart + insert.length,
-      selectionEnd: props.selectionStart + insert.length,
-    }
+function newlineInString(props: TextareaProps): TextareaProps {
+  const indent = getLineIndent(props.value, props.selectionStart)
+  const insert = `\\n${indent}`
+  return {
+    value:
+      props.value.slice(0, props.selectionStart) +
+      insert +
+      props.value.slice(props.selectionEnd),
+    selectionStart: props.selectionStart + insert.length,
+    selectionEnd: props.selectionStart + insert.length,
   }
 }

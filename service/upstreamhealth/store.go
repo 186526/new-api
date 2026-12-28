@@ -94,14 +94,19 @@ func key(route Route) string {
 // Record accepts one final verdict per attempt. A zero duration means no
 // stream token was observed and is excluded from latency calculations.
 func Record(ctx context.Context, route Route, reason string, first time.Duration) {
+	sample := observation{Reason: reason}
+	if first > 0 {
+		sample.Millis = max(1, first.Milliseconds())
+	}
+	record(ctx, route, sample)
+}
+
+func record(ctx context.Context, route Route, sample observation) {
 	if !Enabled() || route.ChannelID <= 0 || route.Model == "" || len(route.Model) > 255 || route.Protocol == "" {
 		return
 	}
 	now := time.Now()
-	sample := observation{At: now.UnixMicro(), Reason: reason}
-	if first > 0 {
-		sample.Millis = max(1, first.Milliseconds())
-	}
+	sample.At = now.UnixMicro()
 	local.Lock()
 	prune(now.Unix())
 	if local.lanes[route] == nil {
@@ -197,7 +202,7 @@ func queue(ctx context.Context, pipe redis.Pipeliner, candidate Candidate, now t
 	return read
 }
 
-func (read readCommands) summary() Report {
+func (read readCommands) summary(now time.Time) Report {
 	var report Report
 	for idx, total := range read.totals {
 		counts := Counts{Samples: int(total.Val()), Failures: int(read.failures[idx].Val())}
@@ -216,7 +221,7 @@ func (read readCommands) summary() Report {
 			recent = append(recent, sample)
 		}
 	}
-	report.evaluate(recent)
+	report.evaluateAt(recent, now)
 	return report
 }
 
@@ -242,7 +247,7 @@ func Reports(ctx context.Context, candidates []Candidate, detail bool) []Report 
 		local.Unlock()
 		if reads != nil {
 			read := reads[idx]
-			reports[idx] = read.summary()
+			reports[idx] = read.summary(now)
 			if read.quota != nil && read.quota.Err() == nil {
 				var remote Quota
 				if json.Unmarshal([]byte(read.quota.Val()), &remote) == nil && remote.Updated >= quota.Updated {

@@ -1,7 +1,11 @@
 package task_pricing_setting
 
 import (
+	"encoding/json"
+	"math"
 	"strings"
+
+	"github.com/186526/new-api/common"
 
 	"github.com/186526/new-api/setting/config"
 	"github.com/samber/lo"
@@ -28,7 +32,25 @@ func init() {
 	config.GlobalConfig.Register("task_pricing_setting", &taskPricingSetting)
 }
 
+func ValidateOption(key, raw string) error {
+	if key != "task_pricing_setting.sora_size_ratio" && key != "task_pricing_setting.vertex_resolution_4k_ratio" {
+		return nil
+	}
+	var ratios map[string]float64
+	if json.Unmarshal([]byte(raw), &ratios) != nil || ratios == nil {
+		return common.NewMessage("Invalid parameters")
+	}
+	for name, ratio := range ratios {
+		if name == "" || strings.TrimSpace(name) != name || ratio <= 0 || ratio > common.MaxQuota || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+			return common.NewMessage("Invalid parameters")
+		}
+	}
+	return nil
+}
+
 func SoraSizeRatio(size string) float64 {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	if ratio, ok := taskPricingSetting.SoraSizeRatio[size]; ok && ratio > 0 {
 		return ratio
 	}
@@ -39,6 +61,8 @@ func VertexResolutionRatio(model, resolution string) float64 {
 	if !strings.EqualFold(resolution, "4k") {
 		return 1
 	}
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	matchedPattern := ""
 	matchedRatio := 1.0
 	for pattern, ratio := range taskPricingSetting.VertexResolution4K {

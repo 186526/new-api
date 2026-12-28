@@ -103,7 +103,7 @@ func executeSafeguardTool(c *gin.Context, call ToolCall, structured bool) (ToolR
 		GinContext: c,
 	})
 	if err != nil {
-		return ToolResult{}, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		return ToolResult{}, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	payload := safeguardResult(result, time.Since(started))
 	encoded, err := json.Marshal(payload)

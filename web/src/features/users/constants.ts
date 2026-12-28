@@ -35,8 +35,17 @@ export const isUserDeleted = (user: UserType): boolean => {
 export const USER_STATUS = {
   ENABLED: 1,
   DISABLED: 2,
+  PENDING_ACTIVATION: 3,
+  PENDING_APPROVAL: 4,
   DELETED: -1,
 } as const
+
+export function hasPendingInvitation(user: UserType): boolean {
+  return (
+    user.status === USER_STATUS.PENDING_ACTIVATION ||
+    user.status === USER_STATUS.PENDING_APPROVAL
+  )
+}
 
 export const USER_STATUSES = {
   [USER_STATUS.ENABLED]: {
@@ -49,6 +58,16 @@ export const USER_STATUSES = {
     variant: 'neutral' as const,
     value: USER_STATUS.DISABLED,
   },
+  [USER_STATUS.PENDING_ACTIVATION]: {
+    labelKey: 'Pending activation',
+    variant: 'warning',
+    value: USER_STATUS.PENDING_ACTIVATION,
+  },
+  [USER_STATUS.PENDING_APPROVAL]: {
+    labelKey: 'Pending approval',
+    variant: 'warning',
+    value: USER_STATUS.PENDING_APPROVAL,
+  },
   [USER_STATUS.DELETED]: {
     labelKey: 'Deleted',
     variant: 'danger' as const,
@@ -59,6 +78,11 @@ export const USER_STATUSES = {
 export const getUserStatusOptions = (t: (key: string) => string) => [
   { label: t('Enabled'), value: String(USER_STATUS.ENABLED) },
   { label: t('Disabled'), value: String(USER_STATUS.DISABLED) },
+  {
+    label: t('Pending activation'),
+    value: String(USER_STATUS.PENDING_ACTIVATION),
+  },
+  { label: t('Pending approval'), value: String(USER_STATUS.PENDING_APPROVAL) },
   { label: t('Deleted'), value: String(USER_STATUS.DELETED) },
 ]
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -25,14 +26,18 @@ import (
 	"github.com/186526/new-api/pkg/jsplugin"
 	appmetrics "github.com/186526/new-api/pkg/metrics"
 	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	"github.com/186526/new-api/pkg/telemetry"
 	"github.com/186526/new-api/pkg/wsmanager"
 	"github.com/186526/new-api/relay"
+	"github.com/186526/new-api/relay/requestplugin"
 	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 	"github.com/186526/new-api/router"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/service/authz"
 	"github.com/186526/new-api/service/batchsettle"
+	"github.com/186526/new-api/service/gatewaybudget"
 	"github.com/186526/new-api/service/geminicache"
+	"github.com/186526/new-api/service/replay"
 	_ "github.com/186526/new-api/setting/performance_setting"
 	"github.com/186526/new-api/setting/ratio_setting"
 
@@ -60,6 +65,9 @@ func main() {
 	}
 
 	common.SysLog(common.LogText("New API %s started", common.Version))
+	stopReplay := replay.StartStorage()
+	defer stopReplay()
+	appmetrics.SetReplayClient(replay.StorageClient)
 	metricsServer := appmetrics.StartServer()
 	if os.Getenv("GIN_MODE") != "debug" {
 		gin.SetMode(gin.ReleaseMode)
@@ -110,7 +118,12 @@ func main() {
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
-	go controller.SyncTaskPlugins()
+	stopPluginSync, pluginErr := controller.StartPluginSync(context.Background())
+	if pluginErr != nil {
+		common.FatalLog(common.LogText("plugin binding synchronization failed"))
+		return
+	}
+	defer stopPluginSync()
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
 	go authz.StartPolicySync(common.SyncFrequency)
@@ -155,6 +168,16 @@ func main() {
 		geminicache.StartRenewLoop(context.Background())
 		// Forwarded batches are charged after their output files become
 		// available; the loop settles each tracked batch once.
+		if common.RedisEnabled {
+			stopBudgetRecovery := gatewaybudget.StartRecovery(model.DB, common.RDB, service.CheckBudgetNotices)
+			defer stopBudgetRecovery()
+		}
+		stopCacheNotices := service.StartPromptCacheNotices(context.Background())
+		defer stopCacheNotices()
+		stopInvitationMaintenance := model.StartInvitationMaintenance(context.Background())
+		defer stopInvitationMaintenance()
+		stopBatchOperations := controller.StartBatchOperations(context.Background())
+		defer stopBatchOperations()
 		batchsettle.Start(context.Background(), controller.FetchBatchOutput, controller.SettleTrackedBatch)
 		stopSessionBatches := controller.StartSessionBatchUsage(context.Background())
 		defer stopSessionBatches()
@@ -231,6 +254,14 @@ func main() {
 	// This will cause SSE not to work!!!
 	//server.Use(gzip.Gzip(gzip.DefaultCompression))
 	server.Use(middleware.RequestId())
+	tracing, stopTracing, traceErr := telemetry.Start()
+	if traceErr != nil {
+		common.SysError(common.LogText("trace exporter unavailable"))
+	}
+	defer stopTracing()
+	if tracing != nil {
+		server.Use(tracing)
+	}
 	server.Use(middleware.Version())
 	server.Use(middleware.I18n())
 	draining := middleware.NewDraining()
@@ -376,6 +407,12 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	jsplugin.ConfigureHost(requestplugin.ParamOverride)
+	if common.GetEnvOrDefaultBool("PLUGIN_SHARED_ROUTING", false) {
+		if err := jsplugin.DefaultRegistry.EnableSharedRouting(); err != nil {
+			return fmt.Errorf("configure shared task plugin routing: %w", err)
+		}
+	}
 
 	logger.SetupLogger()
 

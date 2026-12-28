@@ -16,60 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} from '@tanstack/react-router'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createInstance } from 'i18next'
-import { I18nextProvider } from 'react-i18next'
 import { toast } from 'sonner'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
-import en from '@/i18n/locales/en.json'
-import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
-import { ToolsApiContent } from '..'
-import { ToolsCache } from '../components/ToolsCache'
-import { ToolsDiagnostics } from '../components/ToolsDiagnostics'
-
-const policiesPath = '/api/tools-api/group-policies'
-const version = 'fixture-version'
-const toolsSearch = '/v1/tools/search'
-const toolsFetch = '/v1/tools/fetch'
-
-function renderToolsApi(i18n?: ReturnType<typeof createInstance>) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  const router = createRouter({
-    routeTree: createRootRoute({ component: ToolsApiContent }),
-    history: createMemoryHistory(),
-  })
-  const app = (
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
-  )
-  render(i18n ? <I18nextProvider i18n={i18n}>{app}</I18nextProvider> : app)
-}
-
-function mockOptions(policies: string, groups = ['default', 'premium']) {
-  return vi.spyOn(api, 'get').mockImplementation(async (path) => {
-    if (path === '/api/group/') return { data: { success: true, data: groups } }
-    if (path === policiesPath) {
-      return {
-        data: { success: true, data: { version, value: policies } },
-      }
-    }
-    throw new Error(`Unexpected GET ${path}`)
-  })
-}
+import {
+  policiesPath,
+  version,
+  toolsSearch,
+  toolsFetch,
+  renderToolsApi,
+  mockOptions,
+} from './group-policy-editor-fixture'
 
 function getRuleMode(endpoint: string, mode: string) {
   return within(screen.getByRole('group', { name: endpoint })).getByRole(
@@ -77,10 +38,6 @@ function getRuleMode(endpoint: string, mode: string) {
     { name: mode }
   )
 }
-
-beforeEach(() => {
-  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-})
 
 test('selecting another configured group displays its independent rules', async () => {
   mockOptions(
@@ -445,223 +402,4 @@ test('orphan cleanup confirms and saves only the absent groups using CAS', async
       value: JSON.stringify({ default: keep }),
     })
   )
-})
-
-test('simulation sends only a dry run and offers the selected contract in Playground', async () => {
-  mockOptions('{}')
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        status: 200,
-        group: 'premium',
-        billing_model: 'tools-search',
-        pricing_status: 'expression',
-        candidates: [
-          { provider: 'codex', native: false, origin: 'channel_upstream' },
-        ],
-        steps: [],
-      },
-    },
-  })
-  renderToolsApi()
-  const user = userEvent.setup()
-  await user.click(
-    await screen.findByRole('button', { name: 'Simulate tool route' })
-  )
-  const dialog = within(screen.getByRole('dialog'))
-  await user.selectOptions(
-    dialog.getByRole('combobox', { name: 'Group' }),
-    'premium'
-  )
-  await user.click(dialog.getByRole('button', { name: 'Run simulation' }))
-  expect(await dialog.findByText('codex — Channel upstream')).toBeVisible()
-  const href =
-    dialog
-      .getByRole('link', { name: 'Open Playground' })
-      .getAttribute('href') ?? ''
-  expect(new URL(href, 'http://localhost').searchParams.get('endpoint')).toBe(
-    'moonshot/search'
-  )
-  expect(post).toHaveBeenCalledExactlyOnceWith('/api/tools-api/simulate', {
-    group: 'premium',
-    contract: 'moonshot/search',
-  })
-})
-
-test('simulation announces when routing uses the built-in fallback without a channel', async () => {
-  mockOptions('{}')
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        status: 200,
-        group: 'default',
-        source: 'builtin_fallback',
-        billing_model: 'tools-search',
-        pricing_status: 'expression',
-        candidates: [
-          { provider: 'exa', native: false, origin: 'global_credential' },
-        ],
-        steps: [{ group: 'default', reason: 'builtin_fallback' }],
-      },
-    },
-  })
-  renderToolsApi()
-  const user = userEvent.setup()
-  await user.click(
-    await screen.findByRole('button', { name: 'Simulate tool route' })
-  )
-  const dialog = within(screen.getByRole('dialog'))
-  await user.click(dialog.getByRole('button', { name: 'Run simulation' }))
-
-  expect(
-    await dialog.findByText('Route uses built-in fallback without a channel')
-  ).toHaveAttribute('role', 'status')
-})
-
-test('switching languages translates a completed simulation without submitting it again', async () => {
-  mockOptions('{}')
-  const i18n = createInstance()
-  await i18n.init({
-    lng: 'en',
-    resources: { en, zhCN: zh },
-    fallbackLng: false,
-  })
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        status: 503,
-        source: 'group_only',
-        billing_model: 'tools-search',
-        pricing_status: 'missing',
-        candidates: [
-          { provider: 'codex', native: false, origin: 'channel_upstream' },
-        ],
-        steps: [
-          { group: 'default', reason: 'no_executable_provider' },
-          { group: 'premium', reason: 'future_reason' },
-        ],
-      },
-    },
-  })
-  renderToolsApi(i18n)
-  const user = userEvent.setup()
-  await user.click(
-    await screen.findByRole('button', { name: 'Simulate tool route' })
-  )
-  const dialog = within(screen.getByRole('dialog'))
-  await user.click(dialog.getByRole('button', { name: 'Run simulation' }))
-
-  expect(await dialog.findByText('codex — Channel upstream')).toBeVisible()
-  expect(dialog.getByRole('status')).toHaveTextContent(
-    'No available route (503)'
-  )
-  await act(async () => {
-    await i18n.changeLanguage('zhCN')
-  })
-  expect(dialog.getByRole('status')).toHaveTextContent('无可用路由 (503)')
-  expect(dialog.getByText('仅限分组指定供应商')).toBeVisible()
-  expect(dialog.getByText('未配置价格')).toBeVisible()
-  expect(dialog.getByText('codex — 渠道上游')).toBeVisible()
-  expect(dialog.getByText('default: 无可用供应商')).toBeVisible()
-  expect(dialog.getByText('premium: 未知')).toBeVisible()
-  expect(post).toHaveBeenCalledTimes(1)
-})
-
-test('cache invalidation sends an exact target only after confirmation', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        scopes: [
-          {
-            scope: 'forward',
-            backend: 'redis',
-            coverage: 'shared_redis',
-            exact_invalidations: 0,
-          },
-          {
-            scope: 'redirect',
-            backend: 'memory',
-            coverage: 'local_instance',
-            exact_invalidations: 0,
-          },
-        ],
-      },
-    },
-  })
-  const remove = vi
-    .spyOn(api, 'delete')
-    .mockResolvedValue({ data: { success: true } })
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ToolsCache />
-    </QueryClientProvider>
-  )
-  const user = userEvent.setup()
-  expect(await screen.findByText(/Shared across instances/)).toBeVisible()
-  expect(screen.getByText(/This instance only/)).toBeVisible()
-  await user.selectOptions(
-    screen.getByRole('combobox', { name: 'Clear by' }),
-    'query'
-  )
-  await user.type(
-    screen.getByRole('textbox', { name: 'Exact query' }),
-    'example'
-  )
-  await user.click(screen.getByRole('button', { name: 'Clear cache' }))
-  expect(remove).not.toHaveBeenCalled()
-  await user.click(
-    within(screen.getByRole('alertdialog')).getByRole('button', {
-      name: 'Clear cache',
-    })
-  )
-  await waitFor(() =>
-    expect(remove).toHaveBeenCalledExactlyOnceWith(
-      '/api/option/websearch_cache',
-      { data: { scope: 'forward', query: 'example' } }
-    )
-  )
-})
-
-test('provider readiness displays the returned mapping and credential states', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        providers: [
-          {
-            provider: 'codex',
-            contracts: ['alpha/search'],
-            native_contracts: ['alpha/search'],
-            available_channels: 0,
-            missing_mapping_channels: 1,
-            global_credential_configured: false,
-            local_fallback: false,
-          },
-          {
-            provider: 'exa',
-            contracts: ['tools/search'],
-            native_contracts: [],
-            available_channels: 0,
-            missing_mapping_channels: 0,
-            global_credential_configured: true,
-            local_fallback: false,
-          },
-        ],
-      },
-    },
-  })
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ToolsDiagnostics />
-    </QueryClientProvider>
-  )
-  const user = userEvent.setup()
-  expect(await screen.findByText(/Missing mappings:/)).toBeVisible()
-  expect(screen.getByText('Global key configured')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Provider details' }))
-  expect(await screen.findByText('Search · Native')).toBeVisible()
 })

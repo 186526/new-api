@@ -309,8 +309,7 @@ func TestClaudeStreamHandlerRefusesAfterTheTerminalWithoutRefunding(t *testing.T
 
 // TestClaudeStreamHandlerLeavesTheStreamAloneWithoutATranslation covers the
 // handler on its own, where the relay package has registered nothing: the
-// refusal keeps the error the handler raises for it, and the stream of events
-// before it is streamed as always.
+// refusal remains an upstream error event, so the partial output is priced.
 func TestClaudeStreamHandlerLeavesTheStreamAloneWithoutATranslation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	realTranslation := SetImageCeilingRefusal(nil)
@@ -319,8 +318,9 @@ func TestClaudeStreamHandlerLeavesTheStreamAloneWithoutATranslation(t *testing.T
 
 	recorder, apiErr := newClaudeStreamHandlerContext(t, types.RelayFormatClaude, stream)
 
-	require.NotNil(t, apiErr)
-	assert.Equal(t, types.ErrorTypeClaudeError, apiErr.GetErrorType())
-	assert.Equal(t, types.ErrorCode("invalid_request_error"), apiErr.GetErrorCode())
+	require.Nil(t, apiErr)
+	events := claudeErrorEvents(t, recorder.Body.String())
+	require.Len(t, events, 1)
+	require.Equal(t, "invalid_request_error", events[0].GetClaudeError().Type)
 	assert.Contains(t, recorder.Body.String(), "before-the-ceiling")
 }

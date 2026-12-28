@@ -14,6 +14,8 @@ Transitive dependencies should be audited before a final external release.
 | backend  | production  | Go        | `github.com/Calcium-Ion/go-epay`                        | `v0.0.5`                             | MIT                     |
 | backend  | production  | Go        | `github.com/Calcium-Ion/moejs`                          | `v0.1.0-alpha.7`                     | Apache-2.0              |
 | backend  | production  | Go        | `github.com/ClickHouse/clickhouse-go/v2`                | `v2.46.0`                            | Apache-2.0              |
+| backend  | production  | Go        | `github.com/Ikaleio/dubias/sdk/go`                      | `v0.4.0`                             | MIT                     |
+| backend  | reference data | npm    | `lmfpd-data`                                            | `0.0.1798362275455`                  | MIT                     |
 | backend  | production  | Go        | `github.com/abema/go-mp4`                               | `v1.4.1`                             | MIT                     |
 | backend  | test        | Go        | `github.com/alicebob/miniredis/v2`                      | `v2.38.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/andybalholm/brotli`                         | `v1.2.7`                             | MIT                     |
@@ -300,6 +302,8 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ### MIT
+
+Dubias Go SDK and lmfpd-data copyright (c) 2026 xqy2006.
 
 MIT License
 

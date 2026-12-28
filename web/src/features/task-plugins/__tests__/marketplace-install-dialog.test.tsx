@@ -18,98 +18,70 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createHash, webcrypto } from 'node:crypto'
 
-import {
-  QueryClient,
-  QueryClientProvider,
-  QueryObserver,
-} from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import {
-  MarketplaceInstallDialog,
-  type MarketplaceInstallTarget,
-} from '../components/marketplace-install-dialog'
+  api,
+  source,
+  renderDialog,
+  renderMarketplace,
+  confirmPermissions,
+} from './marketplace-dialog-fixture'
 
-const api = vi.hoisted(() => ({
-  getTaskPlugin: vi.fn(),
-  installMarketplacePlugin: vi.fn(),
-  activateTaskPlugin: vi.fn(),
-}))
-vi.mock('../api', () => api)
-const clients: QueryClient[] = []
-const source =
-  '// comment\nconst plugin = "demo";\nfunction run() { return 42 }'
-function renderDialog(
-  upgrade = false,
-  sha256?: string,
-  multiple = false,
-  installedVersion = '1.0'
-) {
-  const target: MarketplaceInstallTarget = {
-    source: { name: 'Official', index_url: 'https://example.com/index.json' },
-    plugin: {
+test.each(['provider', 'request'])(
+  'pins %s release independently of a task using the same key',
+  async (kind) => {
+    const user = userEvent.setup()
+    const sha256 = createHash('sha256').update(source).digest('hex')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(source))
+    )
+    api.installMarketplacePlugin.mockResolvedValue({
       key: 'demo',
-      name: 'Demo',
-      latest: '1.1',
-      versions: [
-        {
-          version: '1.1',
-          path: 'plugin.js',
-          sha256,
-          baseUrl: `https://example.com/${'long-path/'.repeat(15)}`,
-        },
-      ],
-    },
-    version: '1.1',
-    installState: upgrade
-      ? { status: 'upgradable', installedVersion, latestVersion: '1.1' }
-      : { status: 'not_installed' },
-  }
-  if (multiple) {
-    target.plugin.versions.push({
-      version: '1.0',
-      path: 'old.js',
-      baseUrl: 'https://old.example.com',
-      sha256: createHash('sha256').update('const old = 0').digest('hex'),
+      kind,
+      version: '1.1',
     })
+    renderMarketplace({ upgrade: true, sha256, kind })
+    const review = screen.getByRole('button', { name: 'Review permissions' })
+    await waitFor(() => expect(review).toBeEnabled())
+    expect(api.getTaskPlugin).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole('tab', { name: 'Version differences' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(/Current v1.0/)).not.toBeInTheDocument()
+    await user.click(review)
+    await confirmPermissions(user)
+    await waitFor(() =>
+      expect(api.installMarketplacePlugin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceSha256: sha256,
+          kind,
+          version: '1.1',
+          confirmed: true,
+        })
+      )
+    )
   }
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  clients.push(client)
-  const onOpenChange = vi.fn()
-  const view = render(
-    <QueryClientProvider client={client}>
-      <MarketplaceInstallDialog target={target} onOpenChange={onOpenChange} />
-    </QueryClientProvider>
+)
+
+test('a missing index hash cannot authorize an install', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(source))
   )
-  return {
-    client,
-    onOpenChange,
-    reopen: () => {
-      view.rerender(
-        <QueryClientProvider client={client}>
-          <MarketplaceInstallDialog target={null} onOpenChange={onOpenChange} />
-        </QueryClientProvider>
-      )
-      view.rerender(
-        <QueryClientProvider client={client}>
-          <MarketplaceInstallDialog
-            target={target}
-            onOpenChange={onOpenChange}
-          />
-        </QueryClientProvider>
-      )
-    },
-  }
-}
-afterEach(() => {
-  clients.forEach((client) => client.clear())
-  clients.length = 0
-  vi.unstubAllGlobals()
-  vi.resetAllMocks()
+  renderDialog(false, '')
+  await waitFor(() =>
+    expect(
+      screen.queryByText('Fetching plugin source...')
+    ).not.toBeInTheDocument()
+  )
+  expect(screen.getByText('No integrity hash')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Review permissions' })
+  ).toBeDisabled()
 })
 test('loading keeps installation disabled and footer outside the bounded scroll body', () => {
   vi.stubGlobal(
@@ -131,7 +103,7 @@ test('loading keeps installation disabled and footer outside the bounded scroll 
   if (!body || !footer) throw new Error('Missing dialog scroll body or footer')
   expect(body.contains(footer)).toBe(false)
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
+    screen.getByRole('button', { name: 'Review permissions' })
   ).toBeDisabled()
   expect(screen.getByText('Fetching plugin source...')).toBeInTheDocument()
 })
@@ -142,7 +114,7 @@ test('download failure shows the error and prevents installation', async () => {
     await screen.findByText(/Could not fetch the plugin source/)
   ).toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
+    screen.getByRole('button', { name: 'Review permissions' })
   ).toBeDisabled()
 })
 test('hash mismatch blocks installation and the complete hash can be copied', async () => {
@@ -156,7 +128,7 @@ test('hash mismatch blocks installation and the complete hash can be copied', as
   renderDialog(false, hash)
   expect(await screen.findByText('Integrity check failed')).toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
+    screen.getByRole('button', { name: 'Review permissions' })
   ).toBeDisabled()
   expect(screen.queryByText(hash)).not.toBeInTheDocument()
   const details = screen.getByRole('button', { name: 'Integrity hash' })
@@ -185,23 +157,28 @@ test('first install shows source on demand and disables repeat submission until 
   await user.click(screen.getByRole('tab', { name: 'Full source' }))
   await waitFor(() =>
     expect(
-      screen.getByRole('button', { name: 'Install and enable' })
+      screen.getByRole('button', { name: 'Review permissions' })
     ).toBeEnabled()
   )
   expect(screen.getByRole('textbox', { name: 'Plugin source' })).toHaveValue(
     source
   )
-  await user.click(screen.getByRole('button', { name: 'Install and enable' }))
+  await user.click(screen.getByRole('button', { name: 'Review permissions' }))
+  await confirmPermissions(user)
   expect(
     await screen.findByRole('button', { name: 'Installing...' })
   ).toBeDisabled()
   expect(api.installMarketplacePlugin).toHaveBeenCalledWith({
     source,
-    sourceSha256: undefined,
+    sourceSha256: createHash('sha256').update(source).digest('hex'),
+    key: 'demo',
+    kind: 'task',
+    version: '1.1',
+    confirmed: true,
     remark: 'Official v1.1',
     icon: undefined,
   })
-  resolveInstall({ meta: { name: 'Demo', version: '1.1' } })
+  resolveInstall({ key: 'demo', kind: 'task', version: '1.1' })
   await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
 })
 test('installed plugins allow opening differences and switching to full source with the keyboard', async () => {
@@ -228,7 +205,7 @@ test('installed plugins allow opening differences and switching to full source w
     'true'
   )
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
+    screen.getByRole('button', { name: 'Review permissions' })
   ).toBeEnabled()
 })
 
@@ -329,7 +306,7 @@ test('model constants show source models without an unreadable metadata warning'
   ).not.toBeInTheDocument()
 })
 
-test('unreadable metadata can be retried without preventing installation or inventing domain restrictions', async () => {
+test('unreadable metadata can be retried while a mismatched hash prevents installation', async () => {
   const user = userEvent.setup()
   vi.stubGlobal(
     'fetch',
@@ -346,8 +323,8 @@ test('unreadable metadata can be retried without preventing installation or inve
     screen.queryByText('No extra domains declared')
   ).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
-  ).toBeEnabled()
+    screen.getByRole('button', { name: 'Review permissions' })
+  ).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   await waitFor(() =>
     expect(
@@ -377,7 +354,7 @@ test('a matching hash shows verification separately from code safety and keeps h
   ).toBeVisible()
   expect(screen.queryByText(hash)).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
+    screen.getByRole('button', { name: 'Review permissions' })
   ).toBeEnabled()
 })
 
@@ -395,375 +372,6 @@ test('a browser without WebCrypto reports that verification is unavailable inste
   ).toBeVisible()
   expect(screen.queryByText('File integrity verified')).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Install and enable' })
-  ).toBeEnabled()
-})
-
-test('selecting a historical version installs its source and hash', async () => {
-  const user = userEvent.setup()
-  vi.stubGlobal('crypto', webcrypto)
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(
-      async (url: string) =>
-        new Response(url.endsWith('old.js') ? 'const old = 0' : source)
-    )
-  )
-  api.installMarketplacePlugin.mockResolvedValue({
-    meta: { key: 'demo', name: 'Demo', version: '1.0' },
-    plugin: { active: true },
-  })
-  renderDialog(false, undefined, true)
-  const selector = screen.getByRole('combobox', { name: 'Select version' })
-  expect(selector).toHaveValue('1.1 · Latest version')
-  await user.click(selector)
-  await user.click(screen.getByRole('option', { name: '1.0' }))
-  const install = screen.getByRole('button', { name: 'Install and enable' })
-  await waitFor(() => expect(install).toBeEnabled())
-  expect(
-    within(
-      screen.getByRole('region', { name: 'Connection settings' })
-    ).getByText('https://old.example.com')
-  ).toBeVisible()
-  await user.click(install)
-  expect(api.activateTaskPlugin).not.toHaveBeenCalled()
-  expect(api.installMarketplacePlugin).toHaveBeenCalledWith({
-    source: 'const old = 0',
-    sourceSha256: createHash('sha256').update('const old = 0').digest('hex'),
-    remark: 'Official v1.0',
-    icon: undefined,
-  })
-})
-
-test('a single published version remains visible and cannot be changed', () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(() => new Promise(() => {}))
-  )
-  renderDialog()
-  expect(
-    screen.getByRole('combobox', { name: 'Select version' })
+    screen.getByRole('button', { name: 'Review permissions' })
   ).toBeDisabled()
-  expect(screen.getByRole('combobox', { name: 'Select version' })).toHaveValue(
-    '1.1 · Latest version'
-  )
-})
-
-test.each(['0.9', '1.1', '1.0'])(
-  'installing 1.0 from active %s shows the target diff and activates the saved version',
-  async (installedVersion) => {
-    const user = userEvent.setup()
-    vi.stubGlobal('crypto', webcrypto)
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(
-        async (url: string) =>
-          new Response(url.endsWith('old.js') ? 'const old = 0' : source)
-      )
-    )
-    api.getTaskPlugin.mockResolvedValue({
-      meta: { version: installedVersion },
-      source: 'const current = 1',
-    })
-    api.installMarketplacePlugin.mockResolvedValue({
-      meta: { key: 'demo', name: 'Demo', version: '1.0' },
-      plugin: { active: false },
-    })
-    let finishActivation!: () => void
-    api.activateTaskPlugin.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          finishActivation = resolve
-        })
-    )
-    const { onOpenChange } = renderDialog(
-      true,
-      undefined,
-      true,
-      installedVersion
-    )
-    const selector = screen.getByRole('combobox', { name: 'Select version' })
-    await user.click(selector)
-    await user.click(
-      screen.getByRole('option', {
-        name: installedVersion === '1.0' ? '1.0 · Active version' : '1.0',
-      })
-    )
-    if (installedVersion === '1.0') {
-      await user.click(screen.getByRole('tab', { name: 'Version differences' }))
-    }
-    expect(await screen.findByText('+ const old = 0')).toBeVisible()
-    expect(
-      screen.getByText(`Current v${installedVersion} → install v1.0`)
-    ).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Install and enable' }))
-    await waitFor(() =>
-      expect(api.activateTaskPlugin).toHaveBeenCalledWith('demo', '1.0')
-    )
-    expect(selector).toBeDisabled()
-    expect(onOpenChange).not.toHaveBeenCalled()
-    await act(async () => finishActivation())
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
-  }
-)
-
-test('a late response for the previous version cannot replace the selected source', async () => {
-  const user = userEvent.setup()
-  vi.stubGlobal('crypto', webcrypto)
-  let finishLatest!: (value: Response) => void
-  vi.stubGlobal(
-    'fetch',
-    vi.fn((url: string) =>
-      url.endsWith('old.js')
-        ? Promise.resolve(new Response('const old = 0'))
-        : new Promise<Response>((resolve) => {
-            finishLatest = resolve
-          })
-    )
-  )
-  api.installMarketplacePlugin.mockResolvedValue({
-    meta: { name: 'Demo', version: '1.0' },
-    plugin: { active: true },
-  })
-  const { reopen } = renderDialog(false, undefined, true)
-  const selector = screen.getByRole('combobox', { name: 'Select version' })
-  await user.click(selector)
-  await user.keyboard('1.0{ArrowDown}{Enter}')
-  await waitFor(() =>
-    expect(
-      screen.getByRole('button', { name: 'Install and enable' })
-    ).toBeEnabled()
-  )
-  await act(async () => finishLatest(new Response(source)))
-  expect(selector).toHaveValue('1.0')
-  await user.click(screen.getByRole('button', { name: 'Install and enable' }))
-  expect(api.installMarketplacePlugin).toHaveBeenCalledWith(
-    expect.objectContaining({
-      source: 'const old = 0',
-      remark: 'Official v1.0',
-    })
-  )
-  reopen()
-  expect(screen.getByRole('combobox', { name: 'Select version' })).toHaveValue(
-    '1.1 · Latest version'
-  )
-})
-
-test.each(['download', 'hash'])(
-  'switching versions blocks installation on %s failure',
-  async (failure) => {
-    const user = userEvent.setup()
-    vi.stubGlobal('crypto', webcrypto)
-    let finishOld!: (value: Response) => void
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((url: string) =>
-        url.endsWith('old.js')
-          ? new Promise<Response>((resolve) => {
-              finishOld = resolve
-            })
-          : Promise.resolve(new Response(source))
-      )
-    )
-    renderDialog(false, undefined, true)
-    await waitFor(() =>
-      expect(
-        screen.getByRole('button', { name: 'Install and enable' })
-      ).toBeEnabled()
-    )
-    await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-    await user.click(screen.getByRole('option', { name: '1.0' }))
-    expect(
-      screen.getByRole('button', { name: 'Install and enable' })
-    ).toBeDisabled()
-    await act(async () =>
-      finishOld(
-        new Response('wrong source', {
-          status: failure === 'download' ? 500 : 200,
-        })
-      )
-    )
-    if (failure === 'hash') {
-      expect(await screen.findByText('Integrity check failed')).toBeVisible()
-    } else {
-      expect(
-        await screen.findByText(/Could not fetch the plugin source/)
-      ).toBeVisible()
-    }
-    expect(
-      screen.getByRole('button', { name: 'Install and enable' })
-    ).toBeDisabled()
-  }
-)
-
-test('activation failure stays open and changing version clears the installation error', async () => {
-  const user = userEvent.setup()
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(source))
-  )
-  api.installMarketplacePlugin.mockResolvedValue({
-    meta: { key: 'demo', name: 'Demo', version: '1.1' },
-    plugin: { active: false },
-  })
-  api.activateTaskPlugin.mockRejectedValue(new Error('activation failed'))
-  const { onOpenChange } = renderDialog(false, undefined, true)
-  await waitFor(() =>
-    expect(
-      screen.getByRole('button', { name: 'Install and enable' })
-    ).toBeEnabled()
-  )
-  await user.click(screen.getByRole('button', { name: 'Install and enable' }))
-  expect(await screen.findByText('activation failed')).toBeVisible()
-  expect(onOpenChange).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-  await user.click(screen.getByRole('option', { name: '1.0' }))
-  expect(screen.queryByText('activation failed')).not.toBeInTheDocument()
-})
-
-test('details come first and only choosing a different installed version opens differences', async () => {
-  const user = userEvent.setup()
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(source))
-  )
-  api.getTaskPlugin.mockResolvedValue({ meta: { version: '1.0' }, source })
-  renderDialog(true, undefined, true)
-  const details = screen.getByRole('tab', { name: 'Plugin details' })
-  const diff = screen.getByRole('tab', { name: 'Version differences' })
-  expect(screen.getAllByRole('tab')[0]).toBe(details)
-  expect(details).toHaveAttribute('aria-selected', 'true')
-  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-  await user.click(screen.getByRole('option', { name: '1.0 · Active version' }))
-  expect(details).toHaveAttribute('aria-selected', 'true')
-  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-  await user.click(screen.getByRole('option', { name: '1.1 · Latest version' }))
-  expect(diff).toHaveAttribute('aria-selected', 'true')
-  expect(await screen.findByText('No source changes')).toBeVisible()
-  expect(
-    screen.queryByRole('region', { name: 'Supported interfaces' })
-  ).not.toBeInTheDocument()
-  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-  await user.click(screen.getByRole('option', { name: '1.0 · Active version' }))
-  expect(details).toHaveAttribute('aria-selected', 'true')
-})
-
-test('first installation opens plugin details and offers full source without a differences tab', () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(() => new Promise(() => {}))
-  )
-  renderDialog()
-  expect(screen.getByRole('tab', { name: 'Plugin details' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  )
-  expect(screen.getByRole('tab', { name: 'Full source' })).toBeVisible()
-  expect(
-    screen.queryByRole('tab', { name: 'Version differences' })
-  ).not.toBeInTheDocument()
-})
-
-test('a factory plugin uses its built-in source as the diff baseline and installs the selected override', async () => {
-  const user = userEvent.setup()
-  vi.stubGlobal('crypto', webcrypto)
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(
-      async (url: string) =>
-        new Response(url.endsWith('old.js') ? 'const old = 0' : source)
-    )
-  )
-  api.getTaskPlugin.mockResolvedValue({
-    layer: 'factory',
-    meta: { version: '1.1' },
-    source: 'const factory = 1',
-  })
-  api.installMarketplacePlugin.mockResolvedValue({
-    layer: 'override',
-    meta: { key: 'demo', name: 'Demo', version: '1.0' },
-    plugin: { active: true },
-  })
-  const { client, onOpenChange } = renderDialog(true, undefined, true, '1.1')
-  const installed = [
-    { meta: { key: 'demo', version: '1.1' }, source: 'factory' },
-  ]
-  const updated = [
-    { meta: { key: 'demo', version: '1.0' }, source: 'override_over_factory' },
-  ]
-  client.setQueryData(['task-plugins'], installed)
-  const observer = new QueryObserver(client, {
-    queryKey: ['task-plugins'],
-    queryFn: async () => updated,
-    staleTime: Infinity,
-  })
-  const unsubscribe = observer.subscribe(() => {})
-  expect(screen.getByRole('tab', { name: 'Plugin details' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  )
-  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-  await user.click(screen.getByRole('option', { name: '1.0' }))
-  expect(await screen.findByText('- const factory = 1')).toBeVisible()
-  expect(screen.getByText('+ const old = 0')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Install and enable' }))
-  expect(api.installMarketplacePlugin).toHaveBeenCalledWith({
-    source: 'const old = 0',
-    sourceSha256: createHash('sha256').update('const old = 0').digest('hex'),
-    remark: 'Official v1.0',
-    icon: undefined,
-  })
-  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
-  await waitFor(() => expect(observer.getCurrentResult().data).toEqual(updated))
-  unsubscribe()
-})
-
-test('changelog is fetched only after opening its tab and a missing log does not block installation', async () => {
-  const user = userEvent.setup()
-  const fetchMock = vi.fn(async (url: string) => {
-    if (url.endsWith('CHANGELOG.md')) return new Response(null, { status: 404 })
-    return new Response(source)
-  })
-  vi.stubGlobal('fetch', fetchMock)
-  renderDialog()
-  const install = screen.getByRole('button', { name: 'Install and enable' })
-  await waitFor(() => expect(install).toBeEnabled())
-  expect(
-    fetchMock.mock.calls.some(([url]) => url.endsWith('CHANGELOG.md'))
-  ).toBe(false)
-  const changelog = screen.getByRole('tab', { name: 'Changelog' })
-  changelog.focus()
-  await user.keyboard('{Enter}')
-  expect(changelog).toHaveAttribute('aria-selected', 'true')
-  expect(
-    await screen.findByText('No changelog for this version.')
-  ).toBeVisible()
-  expect(install).toBeEnabled()
-  expect(api.installMarketplacePlugin).not.toHaveBeenCalled()
-})
-
-test('changing the selected version while reading changelog keeps that tab open', async () => {
-  const user = userEvent.setup()
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => {
-      if (url.endsWith('CHANGELOG.md')) {
-        return new Response(null, { status: 404 })
-      }
-      return new Response(source)
-    })
-  )
-  api.getTaskPlugin.mockResolvedValue({ meta: { version: '1.0' }, source })
-  renderDialog(true, undefined, true)
-  const changelog = screen.getByRole('tab', { name: 'Changelog' })
-  await user.click(changelog)
-  expect(
-    await screen.findByText('No changelog for this version.')
-  ).toBeVisible()
-  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
-  await user.click(screen.getByRole('option', { name: '1.0 · Active version' }))
-  expect(changelog).toHaveAttribute('aria-selected', 'true')
-  await waitFor(() =>
-    expect(screen.getByText('Could not load the changelog')).toBeVisible()
-  )
 })

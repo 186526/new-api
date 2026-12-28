@@ -51,16 +51,9 @@ func ResetUserPasswordByEmail(email string, password string) error {
 		return err
 	}
 	if err = DB.Transaction(func(tx *gorm.DB) error {
-		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
-			return err
-		}
-		return tx.Model(&User{}).Where("id = ?", user.Id).Update("password", hashedPassword).Error
+		return replacePassword(tx, user, hashedPassword)
 	}); err != nil {
 		return err
 	}
-	if err := PublishUserAuthCache(user.Id); err != nil {
-		return err
-	}
-	_, err = RevokeAllUserSessions(user.Id, "password_reset")
-	return err
+	return finishPasswordReset(user.Id)
 }

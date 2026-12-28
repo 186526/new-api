@@ -40,10 +40,12 @@ import {
   USER_STATUS,
   getUserStatusOptions,
   getUserRoleOptions,
+  hasPendingInvitation,
   isUserDeleted,
 } from '../constants'
-import type { User, UserSortBy } from '../types'
+import type { InvitationFilters, User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { UserInvitationFilters } from './user-invitation-filters'
 import { useUsersColumns } from './users-columns'
 import { useUsers } from './users-provider'
 
@@ -68,6 +70,16 @@ export function UsersTable() {
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [sorting, setSorting] = useState<SortingState>([])
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
+  const invitation: InvitationFilters = {
+    template_id: search.template_id,
+    batch_id: search.batch_id,
+    claim_status: search.claim_status,
+  }
+  const hasInvitationFilters = Boolean(
+    invitation.template_id || invitation.batch_id || invitation.claim_status
+  )
 
   const {
     globalFilter,
@@ -78,8 +90,8 @@ export function UsersTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search,
+    navigate,
     pagination: { defaultPage: 1, defaultPageSize: isMobile ? 10 : 20 },
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [
@@ -139,6 +151,7 @@ export function UsersTable() {
       statusFilter,
       roleFilter,
       groupFilter,
+      invitation,
       sortParams,
       refreshTrigger,
     ],
@@ -155,9 +168,10 @@ export function UsersTable() {
       }
 
       const result =
-        hasFilter || hasColumnFilter
+        hasFilter || hasColumnFilter || hasInvitationFilters
           ? await searchUsers({
               ...params,
+              ...invitation,
               keyword: globalFilter,
               status: statusFilter[0] ?? '',
               role: roleFilter[0] ?? '',
@@ -185,7 +199,8 @@ export function UsersTable() {
   const { table } = useDataTable({
     data: users,
     columns,
-    enableRowSelection: true,
+    enableRowSelection: (row) => !hasPendingInvitation(row.original),
+    getRowId: (user) => String(user.id),
     columnFilters,
     globalFilter,
     pagination,
@@ -229,6 +244,29 @@ export function UsersTable() {
       toolbarProps={{
         searchPlaceholder: t('Filter by username, name or email...'),
         searchDebounceMs: 500,
+        expandable: (
+          <UserInvitationFilters
+            filters={invitation}
+            onChange={(patch) => {
+              void navigate({
+                search: (previous) => ({
+                  ...previous,
+                  ...patch,
+                  page: undefined,
+                }),
+                replace: true,
+              })
+            }}
+          />
+        ),
+        hasExpandedActiveFilters: hasInvitationFilters,
+        hasAdditionalFilters: hasInvitationFilters,
+        onReset: () => {
+          void navigate({
+            search: { pageSize: search.pageSize },
+            replace: true,
+          })
+        },
         filters: [
           {
             columnId: 'status',

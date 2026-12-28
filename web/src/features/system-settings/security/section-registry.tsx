@@ -122,7 +122,7 @@ function safeguardDefaults(
   }
 }
 
-export type SecuritySectionId = (typeof SECURITY_SECTIONS)[number]['id']
+type SecuritySectionId = (typeof SECURITY_SECTIONS)[number]['id']
 
 const securityRegistry = createSectionRegistry<
   SecuritySectionId,

@@ -1,8 +1,14 @@
 import type { KnipConfig } from 'knip'
 
 const config: KnipConfig = {
-  ignore: ['src/components/ui/**', 'src/routeTree.gen.ts'],
-  ignoreDependencies: ['tailwindcss', 'tw-animate-css'],
+  entry: [
+    'src/main.tsx',
+    'scripts/generate-hook-types.mjs',
+    'src/i18n/static-keys.ts',
+  ],
+  ignore: ['src/components/ui/**'],
+  // Bun's built-in TypeScript checker has no separate package.
+  ignoreBinaries: ['check'],
 }
 
 export default config

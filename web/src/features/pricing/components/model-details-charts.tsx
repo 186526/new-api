@@ -20,14 +20,15 @@ import { VChart } from '@visactor/react-vchart'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { getSuccessRateColor } from '@/features/performance-metrics/lib/format'
-import { useThemeRadiusPx } from '@/lib/theme-radius'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 
-import type { LatencyTimePoint, UptimeDayPoint } from '../lib/mock-stats'
+import type {
+  LatencyTimePoint,
+  UptimeDayPoint,
+} from '../lib/performance-series'
 
 function formatHourLabel(iso: string): string {
   const date = new Date(iso)
@@ -83,10 +84,6 @@ function getUptimeAxisMin(values: number[]): number {
   }
 
   return Math.max(0, Math.floor((minValue - 5) / 10) * 10)
-}
-
-function stripUptimePointSuffix(value: string): string {
-  return value.replace(/__(start|end)$/, '')
 }
 
 // ---------------------------------------------------------------------------
@@ -205,21 +202,12 @@ export function UptimeTrendChart(props: {
     const rawData = props.series.map((point) => ({
       date: formatDayLabel(point.date),
       uptime: toUptimeChartValue(point.uptime_pct),
-      incidents: point.incidents,
-      outage: point.outage_minutes,
     }))
-    const data =
-      rawData.length === 1
-        ? [
-            { ...rawData[0], date: `${rawData[0].date}__start` },
-            { ...rawData[0], date: `${rawData[0].date}__end` },
-          ]
-        : rawData
     const axisMin = getUptimeAxisMin(rawData.map((point) => point.uptime))
 
     return {
       type: 'line' as const,
-      data: [{ id: 'uptime', values: data }],
+      data: [{ id: 'uptime', values: rawData }],
       xField: 'date',
       yField: 'uptime',
       smooth: true,
@@ -239,20 +227,12 @@ export function UptimeTrendChart(props: {
       tooltip: {
         mark: {
           title: {
-            value: (d: { date: string }) => stripUptimePointSuffix(d.date),
+            value: (d: { date: string }) => d.date,
           },
           content: [
             {
-              key: t('Uptime'),
+              key: t('Success rate'),
               value: (d: { uptime: number }) => `${d.uptime.toFixed(2)}%`,
-            },
-            {
-              key: t('Incidents'),
-              value: (d: { incidents: number }) => `${d.incidents}`,
-            },
-            {
-              key: t('Outage'),
-              value: (d: { outage: number }) => `${d.outage} ${t('minutes')}`,
             },
           ],
         },
@@ -261,8 +241,7 @@ export function UptimeTrendChart(props: {
         {
           orient: 'bottom',
           label: {
-            formatMethod: (val: number | string) =>
-              stripUptimePointSuffix(String(val)),
+            formatMethod: (val: number | string) => String(val),
             style: { fill: textColor, fontSize: 10 },
             autoLimit: true,
           },
@@ -293,7 +272,7 @@ export function UptimeTrendChart(props: {
           props.className
         )}
       >
-        {t('No uptime data available')}
+        {t('No performance data available')}
       </div>
     )
   }
@@ -303,99 +282,6 @@ export function UptimeTrendChart(props: {
       {themeReady && spec && (
         <VChart
           key={`uptime-trend-${resolvedTheme}`}
-          spec={{
-            ...spec,
-            theme: resolvedTheme === 'dark' ? 'dark' : 'light',
-            background: 'transparent',
-          }}
-          option={VCHART_OPTION}
-        />
-      )}
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Throughput by group (horizontal bar)
-// ---------------------------------------------------------------------------
-
-export function ThroughputBarChart(props: {
-  rows: { group: string; throughput_tps: number }[]
-  className?: string
-}) {
-  const { t } = useTranslation()
-  const { resolvedTheme, themeReady } = useChartTheme()
-  const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
-  const { customization } = useThemeCustomization()
-  const barRadius = useThemeRadiusPx(
-    '--radius-sm',
-    `${customization.preset}:${customization.radius}`
-  )
-
-  const filtered = useMemo(
-    () => props.rows.filter((r) => r.throughput_tps > 0),
-    [props.rows]
-  )
-
-  const spec = useMemo(() => {
-    if (filtered.length === 0) return null
-    return {
-      type: 'bar' as const,
-      direction: 'horizontal' as const,
-      data: [{ id: 'tput', values: filtered.map((r) => ({ ...r })) }],
-      xField: 'throughput_tps',
-      yField: 'group',
-      bar: {
-        style: {
-          fill: '#6366f1',
-          ...(barRadius == null ? {} : { cornerRadius: barRadius }),
-        },
-      },
-      label: {
-        visible: true,
-        position: 'right',
-        style: { fontSize: 11, fill: textColor },
-        formatMethod: (text: string) => `${text} t/s`,
-      },
-      axes: [
-        {
-          orient: 'left',
-          label: { style: { fill: textColor, fontSize: 10 } },
-          tick: { visible: false },
-        },
-        {
-          orient: 'bottom',
-          label: { style: { fill: textColor, fontSize: 10 } },
-          grid: {
-            visible: true,
-            style: { lineDash: [3, 3], stroke: gridColor },
-          },
-        },
-      ],
-      tooltip: {
-        mark: {
-          title: { value: (d: { group: string }) => d.group },
-          content: [
-            {
-              key: t('Throughput'),
-              value: (d: { throughput_tps: number }) =>
-                `${d.throughput_tps.toFixed(1)} t/s`,
-            },
-          ],
-        },
-      },
-    }
-  }, [barRadius, filtered, gridColor, t, textColor])
-
-  if (filtered.length === 0) {
-    return null
-  }
-
-  return (
-    <div className={cn('h-48 sm:h-56', props.className)}>
-      {themeReady && spec && (
-        <VChart
-          key={`tput-${resolvedTheme}`}
           spec={{
             ...spec,
             theme: resolvedTheme === 'dark' ? 'dark' : 'light',

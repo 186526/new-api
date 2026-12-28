@@ -20,7 +20,6 @@ export {
   buildHookTestRequest,
   formatHookTestResult,
   getUserHookSchema,
-  parseHookTestBody,
   SAMPLE_HOOK_BODY,
   SAMPLE_TEXT,
   testBodyError,

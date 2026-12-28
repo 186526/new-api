@@ -11,6 +11,7 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/service/gatewaybudget"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/clickhouse"
@@ -344,6 +345,10 @@ func migrateDB() error {
 
 	err := DB.AutoMigrate(
 		&Channel{},
+		&BatchInputFile{}, &BatchOperation{}, &PromptCacheEvent{}, &PromptCacheNotice{}, &gatewaybudget.BudgetOperation{}, &BudgetThreshold{}, &BudgetNotice{},
+		&AccountTemplate{}, &AccountTemplateVersion{}, &PreRegistrationBatch{}, &PreRegistration{},
+		&Invitation{}, &InvitationTarget{}, &InvitationApplication{}, &InvitationIPUsage{},
+		&AccountEntitlementGrant{}, &EntitlementPublication{}, &VerificationWindow{},
 		&Token{},
 		&UserHook{},
 		&User{},
@@ -364,7 +369,7 @@ func migrateDB() error {
 		&QuotaData{},
 		&QuotaRefundReceipt{},
 		&Task{},
-		&TaskPlugin{},
+		&TaskPlugin{}, &PluginRelease{}, &PluginBinding{},
 		&Model{},
 		&Vendor{},
 		&PrefillGroup{},

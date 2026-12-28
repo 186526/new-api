@@ -151,6 +151,14 @@ func hasOutput(root gjson.Result) bool {
 	return messageOutput(root) || present(root.Get("output_text")) || present(root.Get("completion")) || present(root.Get("result"))
 }
 
+// FrameHasOutput uses the same content rules for a downstream delivery as
+// for the upstream first-token clock, without retaining the payload.
+func FrameHasOutput(data string) bool {
+	var state frames
+	state.inspect(data)
+	return state.output
+}
+
 type frames struct {
 	output    bool
 	exception bool

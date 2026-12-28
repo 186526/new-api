@@ -77,10 +77,13 @@ func StartRegionLeaseMaintenance() {
 // publish them: the numbers live in Redis, so whichever instance is up keeps
 // the dashboard and the alerts fed.
 func runRegionMetricsLoop(region string) {
+	monitor := model.NewRegionPoolMonitor(region)
 	ticker := time.NewTicker(regionReportInterval)
 	defer ticker.Stop()
 	for {
-		publishRegionPoolMetrics(region)
+		if appmetrics.Enabled() {
+			publishRegionPoolMetrics(region, monitor)
+		}
 		<-ticker.C
 	}
 }
@@ -288,6 +291,7 @@ func GrantRegionLeaseTopUp(region string, subjectType string, subjectID string) 
 		return 0, err
 	}
 	if available >= chunk/4 {
+		appmetrics.ObserveRegionZeroGrant(region, subjectType, "local_sufficient")
 		return 0, nil
 	}
 	granted, err := model.GrantRegionLease(region, subjectType, subjectID, chunk)
@@ -306,13 +310,17 @@ func leaseChunkQuota() int {
 }
 
 // publishRegionPoolMetrics exports the lease totals of this region.
-func publishRegionPoolMetrics(region string) {
-	stats, err := model.RegionPoolStats(region)
+func publishRegionPoolMetrics(region string, monitor *model.RegionPoolMonitor) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stats, err := monitor.Snapshot(ctx)
+	for kind, entry := range stats {
+		appmetrics.SetRegionPoolSnapshot(region, kind, entry.Available, entry.Outstanding, entry.Unreported)
+	}
+	appmetrics.SetRegionCheckSuccess(region, err == nil)
 	if err != nil {
 		common.SysLog(common.LogText("failed to read region pool stats: %s", err.Error()))
 		return
 	}
-	for kind, entry := range stats {
-		appmetrics.SetRegionPoolSnapshot(region, kind, entry.Available, entry.Outstanding, entry.Unreported)
-	}
+	appmetrics.SetRegionMismatches(region, model.RegionSubjectUser, stats[model.RegionSubjectUser].Mismatches)
 }

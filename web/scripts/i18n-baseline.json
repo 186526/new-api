@@ -8354,6 +8354,36 @@
       "locale": "vi",
       "key": "hooksGuide.stage.redact.example",
       "han": "明日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooks.user.availabilityHelp",
+      "han": "管理"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.overview.adminEntry",
+      "han": "管理"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.overview.userPage",
+      "han": "全般"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.overview.modelSettings",
+      "han": "管理"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Console → Admin → Gateway Hook → User Hook",
+      "han": "管理"
     }
   ]
 }

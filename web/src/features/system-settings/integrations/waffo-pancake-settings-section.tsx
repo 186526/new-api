@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import * as React from 'react'
 import type { SetStateAction } from 'react'
+import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -29,6 +29,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { handleServerError } from '@/lib/handle-server-error'
 
+import { PancakeWebhookGuide } from './pancake-webhook-guide'
 import { removeTrailingSlash } from './utils'
 import {
   type CatalogStore,
@@ -61,7 +62,6 @@ interface Props {
   onSelectedBindingChange: (value: SetStateAction<WaffoPancakeBinding>) => void
 }
 
-const PANCAKE_DASHBOARD_URL = 'https://pancake.waffo.ai/merchant/dashboard'
 const DEFAULT_NEW_STORE_NAME = 'new-api-store'
 const DEFAULT_NEW_PRODUCT_NAME = 'new-api-charge-product'
 const DEFAULT_NEW_PAIR_NAME = `${DEFAULT_NEW_STORE_NAME} + ${DEFAULT_NEW_PRODUCT_NAME}`
@@ -387,40 +387,7 @@ export function WaffoPancakeSettingsSection({
         </p>
       </div>
       <div className='grid min-w-0 gap-x-5 gap-y-4 lg:grid-cols-2'>
-        {/* Blue box — webhook configuration only. */}
-        <div className='rounded-md bg-blue-50 p-4 text-sm text-blue-900 lg:col-span-2 dark:bg-blue-950 dark:text-blue-100'>
-          <p className='mb-2 font-medium'>{t('Webhook Configuration:')}</p>
-          <ul className='list-inside list-disc space-y-1'>
-            <li>
-              {t('Webhook URL (Test):')}{' '}
-              <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                {'<ServerAddress>/api/waffo-pancake/webhook/test'}
-              </code>
-            </li>
-            <li>
-              {t('Webhook URL (Production):')}{' '}
-              <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                {'<ServerAddress>/api/waffo-pancake/webhook/prod'}
-              </code>
-            </li>
-            <li>
-              {t(
-                'Register each URL into the matching Test Mode / Production Mode webhook slot in the Pancake dashboard. Separate endpoints prevent test traffic from accidentally crediting production accounts.'
-              )}
-            </li>
-            <li>
-              {t('Configure at:')}{' '}
-              <a
-                href={PANCAKE_DASHBOARD_URL}
-                target='_blank'
-                rel='noreferrer'
-                className='underline hover:no-underline'
-              >
-                {t('Waffo Pancake Dashboard')}
-              </a>
-            </li>
-          </ul>
-        </div>
+        <PancakeWebhookGuide />
 
         <div className='grid gap-1.5'>
           <Label>{t('Merchant ID')}</Label>

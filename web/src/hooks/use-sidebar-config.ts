@@ -95,6 +95,23 @@ const mergeWithDefaultSidebarModules = (
   return merged
 }
 
+function applyHookSectionFallback(
+  configured: SidebarModulesAdminConfig,
+  merged: SidebarModulesAdminConfig,
+  userConfig: SidebarModulesUserConfig
+): SidebarModulesAdminConfig {
+  if (configured.admin?.hook !== undefined) return merged
+  const userHook = userConfig?.admin?.hook
+  if (userHook !== undefined) return merged
+  return {
+    ...merged,
+    admin: {
+      ...merged.admin,
+      hook: merged.admin.enabled,
+    },
+  }
+}
+
 /**
  * Mapping from URL to configuration keys
  */
@@ -123,8 +140,8 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
   '/subscriptions': { section: 'admin', module: 'subscription' },
   '/system-settings': { section: 'admin', module: 'setting' },
   '/system-settings/site': { section: 'admin', module: 'setting' },
-  '/system-settings/hooks': { section: 'admin', module: 'hook' },
   '/system-settings/hooks/scripts': { section: 'admin', module: 'hook' },
+  '/system-settings/hooks/user-hooks': { section: 'admin', module: 'hook' },
 }
 
 /**
@@ -179,7 +196,10 @@ function isModuleEnabled(
   adminConfig: SidebarModulesAdminConfig,
   userConfig: SidebarModulesUserConfig
 ): boolean {
-  const mapping = URL_TO_CONFIG_MAP[url]
+  const mapping =
+    url === '/system-settings/hooks'
+      ? { section: 'admin', module: 'hook' }
+      : URL_TO_CONFIG_MAP[url]
   if (!mapping) {
     // No mapping config, default to visible (e.g. system settings and new features)
     return true
@@ -305,16 +325,27 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
     return parseUserSidebarConfig(auth?.user?.sidebar_modules)
   }, [auth?.user?.permissions?.sidebar_settings, auth?.user?.sidebar_modules])
 
-  const filteredNavGroups = useMemo(
+  const configuredAdminConfig = useMemo(
     () =>
-      navGroups
-        .map((group) => ({
-          ...group,
-          items: filterNavItems(group.items, adminConfig, userConfig),
-        }))
-        .filter((group) => group.items.length > 0), // Only show navigation groups with visible items
-    [navGroups, adminConfig, userConfig]
+      parseSidebarConfig(
+        status?.SidebarModulesAdmin as string | null | undefined
+      ),
+    [status?.SidebarModulesAdmin]
   )
+
+  const filteredNavGroups = useMemo(() => {
+    const effectiveAdminConfig = applyHookSectionFallback(
+      configuredAdminConfig,
+      adminConfig,
+      userConfig
+    )
+    return navGroups
+      .map((group) => ({
+        ...group,
+        items: filterNavItems(group.items, effectiveAdminConfig, userConfig),
+      }))
+      .filter((group) => group.items.length > 0)
+  }, [navGroups, adminConfig, configuredAdminConfig, userConfig])
 
   return filteredNavGroups
 }

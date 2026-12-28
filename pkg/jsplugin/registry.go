@@ -11,11 +11,13 @@ import (
 
 type Registry struct {
 	mu              sync.RWMutex
+	shared          bool
 	factory         map[string]*LoadedPlugin
 	override        map[string]*LoadedPlugin
 	activeOverride  map[string]*LoadedPlugin
 	disabledFactory map[string]struct{}
 	masterEnabled   atomic.Bool
+	switchedOff     atomic.Pointer[map[string]*LoadedPlugin]
 	generation      atomic.Pointer[RoutingGeneration]
 	preparer        RoutingGenerationPreparer
 	routingErrors   map[string]string
@@ -23,15 +25,21 @@ type Registry struct {
 	lastRebuild     RoutingRebuildOutcome
 }
 
-func NewRegistry() *Registry {
+func NewRegistry() *Registry { return newRegistry(true) }
+
+// NewLegacyRegistry retains the one-driver-per-channel rules of task v1.
+func NewLegacyRegistry() *Registry { return newRegistry(false) }
+
+func newRegistry(shared bool) *Registry {
 	registry := &Registry{
+		shared:         shared,
 		factory:        make(map[string]*LoadedPlugin),
 		override:       make(map[string]*LoadedPlugin),
 		activeOverride: make(map[string]*LoadedPlugin),
 		routingErrors:  make(map[string]string),
 	}
 	registry.masterEnabled.Store(true)
-	generation, _ := buildRoutingGeneration(registry.factory, registry.override, 0)
+	generation, _ := buildRoutingGeneration(registry.factory, registry.override, 0, shared)
 	registry.generation.Store(generation)
 	registry.lastRebuild = RoutingRebuildOutcome{
 		Status:      "success",
@@ -41,7 +49,24 @@ func NewRegistry() *Registry {
 	return registry
 }
 
-var DefaultRegistry = NewRegistry()
+var DefaultRegistry = NewLegacyRegistry()
+
+// EnableSharedRouting rebuilds the built-ins registered before dotenv was loaded.
+func (r *Registry) EnableSharedRouting() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.shared {
+		return nil
+	}
+	r.shared = true
+	generation, rejected, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), r.override, false, nil)
+	if err != nil {
+		r.shared = false
+		return err
+	}
+	r.publishGeneration(generation, rejected, r.resolveActiveOverrides(generation, r.override))
+	return nil
+}
 
 func (r *Registry) Register(source string, options Options) (*LoadedPlugin, error) {
 	return r.register(source, options, false)
@@ -83,6 +108,25 @@ func (r *Registry) register(source string, options Options, factory bool) (*Load
 
 func (r *Registry) Get(platform string) (*LoadedPlugin, bool) {
 	return r.Generation().Get(platform)
+}
+
+// GetIgnoringMasterSwitch returns the plugin of key as Get does, and with
+// the master switch off, the enabled plugin the switch leaves out. This lookup is for inspection only.
+// Task dispatch always uses the pinned generation.
+func (r *Registry) GetIgnoringMasterSwitch(key string) (*LoadedPlugin, bool) {
+	if plugin, ok := r.Get(key); ok {
+		return plugin, true
+	}
+	switchedOff := r.switchedOff.Load()
+	if switchedOff == nil {
+		return nil, false
+	}
+	plugin, ok := (*switchedOff)[key]
+	return plugin, ok
+}
+
+func (r *Registry) PluginsByChannelType(channelType int) []*LoadedPlugin {
+	return r.Generation().PluginsByChannelType(channelType)
 }
 
 func (r *Registry) GetByChannelType(channelType int) (*LoadedPlugin, bool) {

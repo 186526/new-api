@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { javascriptLanguage } from '@codemirror/lang-javascript'
+import { parser } from '@lezer/javascript'
 import { z } from 'zod'
 
 import type {
@@ -59,7 +59,7 @@ const previewSchemas = {
     .transform((auth) => (typeof auth === 'string' ? auth : auth.type)),
 }
 
-type SyntaxNode = ReturnType<typeof javascriptLanguage.parser.parse>['topNode']
+type SyntaxNode = ReturnType<typeof parser.parse>['topNode']
 const unresolved = Symbol('unresolved static metadata')
 type StaticValue =
   | string
@@ -342,7 +342,7 @@ export function parsePluginMetaPreview(source: string): PluginMetaPreview {
   ) as PluginMetaPreview['fields']
   const result: PluginMetaPreview = { status: 'unavailable', fields }
   if (pluginSourceByteLength(source) > MAX_PLUGIN_SOURCE_BYTES) return result
-  const tree = javascriptLanguage.parser.parse(source)
+  const tree = parser.parse(source)
   let invalid = false
   tree.iterate({
     enter: (node) => {

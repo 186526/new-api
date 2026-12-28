@@ -317,6 +317,7 @@ func TestMCPToolCallWithoutChannelReportsError(t *testing.T) {
 // host. ServerAddress is pinned to its default, which never names the test
 // hosts, so the pass can only come from comparing against the request host.
 func TestMCPOriginAcceptsOwnHost(t *testing.T) {
+	t.Setenv("TRUSTED_PROXIES", "192.0.2.1")
 	setupRelayRouterTestDB(t)
 	previousAddress := system_setting.ServerAddress
 	system_setting.ServerAddress = "http://localhost:3000"
@@ -362,6 +363,33 @@ func TestMCPOriginAcceptsOwnHost(t *testing.T) {
 			response := httptest.NewRecorder()
 			engine.ServeHTTP(response, request)
 			assert.Equal(t, test.status, response.Code, response.Body.String())
+		})
+	}
+}
+
+func TestMCPForwardedProtoRequiresTrustedProxy(t *testing.T) {
+	for _, scenario := range []struct {
+		name, proxies, remote, proto string
+		status                       int
+	}{
+		{"direct", "none", "127.0.0.1:80", "https", http.StatusForbidden},
+		{"trusted", "192.0.2.2", "192.0.2.2:80", "https", http.StatusUnauthorized},
+		{"trusted IPv6", "2001:db8::/64", "[2001:db8::1]:80", "https", http.StatusUnauthorized},
+		{"untrusted", "192.0.2.2", "192.0.2.3:80", "https", http.StatusForbidden},
+		{"ambiguous", "192.0.2.2", "192.0.2.2:80", "https,http", http.StatusForbidden},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Setenv("TRUSTED_PROXIES", scenario.proxies)
+			engine := gin.New()
+			SetMCPRouter(engine)
+			request := httptest.NewRequest(http.MethodPost, "http://gateway.example.net/mcp", nil)
+			request.RemoteAddr = scenario.remote
+			request.Header.Set("Origin", "https://gateway.example.net")
+			request.Header.Set("X-Forwarded-Proto", scenario.proto)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+			// Accepted origins reach authentication and get 401 without a token.
+			require.Equal(t, scenario.status, recorder.Code)
 		})
 	}
 }

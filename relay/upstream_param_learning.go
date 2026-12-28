@@ -1,19 +1,17 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/186526/new-api/common"
-	"github.com/186526/new-api/pkg/cachex"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
-	"github.com/samber/hot"
 )
 
 const (
@@ -43,62 +41,36 @@ var learnableParams = map[string][]string{
 // the answer, so those are not learned.
 var paramRefusalPattern = regexp.MustCompile(`(?i)(?:` +
 	// "unknown parameter \"reasoning.effort\""
-	`(unsupported|unrecognized|unknown|not supported|no such)[\s:]+(?:parameter|argument|field|property)?[\s:=]*[` + "`" + `"']?(?P<after>[a-z_.\[\]]+)` +
+	`(unsupported|unrecognized|unknown|not supported|no such)[\s:]+(?:parameter|argument|field|property)?[\s:=]*[` + "`" + `"']?(?P<after>[a-z0-9_.\[\]/-]+)(?:$|[\s,:;"'` + "`" + `])` +
 	`|` +
 	// "reasoning.effort is not supported"
-	`(?:parameter|argument|field|property)\s+[` + "`" + `"']?(?P<before>[a-z_.\[\]]+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
+	`(?:parameter|argument|field|property)\s+[` + "`" + `"']?(?P<before>[a-z0-9_.\[\]/-]+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
 	`|` +
 	// A bare "reasoning.effort is not supported" names no member word, so the
 	// name must be dotted to read as a parameter rather than prose.
-	`[` + "`" + `"']?(?P<before_dotted>[a-z_][a-z_.\[\]]*(?:\.[a-z_][a-z_.\[\]]*)+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
+	`[` + "`" + `"']?(?P<before_dotted>[a-z0-9_\[\]/-]+(?:\.[a-z0-9_\[\]/-]+)+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
 	`)`)
 
-var (
-	upstreamParamLearningCacheOnce sync.Once
-	upstreamParamLearningCache     *cachex.HybridCache[string]
-)
-
-func getUpstreamParamLearningCache() *cachex.HybridCache[string] {
-	upstreamParamLearningCacheOnce.Do(func() {
-		upstreamParamLearningCache = cachex.NewHybridCache[string](cachex.HybridCacheConfig[string]{
-			Namespace: cachex.Namespace(upstreamParamLearningNamespace),
-			Redis:     common.RDB,
-			RedisEnabled: func() bool {
-				return common.RedisEnabled && common.RDB != nil
-			},
-			RedisCodec: cachex.StringCodec{},
-			Memory: func() *hot.HotCache[string, string] {
-				return hot.NewHotCache[string, string](hot.LRU, upstreamParamLearningEntries).
-					WithTTL(upstreamParamLearningTTL).
-					WithJanitor().
-					Build()
-			},
-		})
-	})
-	return upstreamParamLearningCache
-}
+var toolStrictPath = regexp.MustCompile(`^tools(?:\[[0-9]*\]|\.[0-9]+)\.function\.strict$`)
 
 func upstreamParamLearningKey(channelID int, modelName string, param string) string {
 	if channelID <= 0 || modelName == "" || param == "" {
 		return ""
 	}
-	return strconv.Itoa(channelID) + ":" + modelName + ":" + param
+	return upstreamParamLearningNamespace + ":" + strconv.Itoa(channelID) + ":" + modelName + ":" + param
 }
 
 // refusedParamsFor returns the parameter paths this channel and model last
 // refused.
 func refusedParamsFor(channelID int, modelName string) []string {
-	refused := make([]string, 0)
-	for param := range learnableParams {
-		key := upstreamParamLearningKey(channelID, modelName, param)
-		if key == "" {
-			continue
-		}
-		value, found, err := getUpstreamParamLearningCache().Get(key)
-		if err != nil || !found || value == "" {
-			continue
-		}
-		refused = append(refused, param)
+	if channelID <= 0 || modelName == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	refused, err := paramCache().read(ctx, channelID, modelName)
+	if err != nil {
+		return nil
 	}
 	return refused
 }
@@ -110,7 +82,10 @@ func LearnUpstreamParamRefusalFor(channelID int, modelName string, statusCode in
 	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	learned := make([]string, 0)
+	seen := make(map[string]bool)
 	after := paramRefusalPattern.SubexpIndex("after")
 	before := paramRefusalPattern.SubexpIndex("before")
 	beforeDotted := paramRefusalPattern.SubexpIndex("before_dotted")
@@ -126,10 +101,11 @@ func LearnUpstreamParamRefusalFor(channelID int, modelName string, statusCode in
 			continue
 		}
 		key := upstreamParamLearningKey(channelID, modelName, name)
-		if key == "" {
+		if key == "" || seen[name] {
 			continue
 		}
-		if err := getUpstreamParamLearningCache().SetWithTTL(key, name, upstreamParamLearningTTL); err != nil {
+		seen[name] = true
+		if err := paramCache().write(ctx, key, name); err != nil {
 			common.SysError(common.LogText("upstream param learning write failed: key=%s, err=%v", key, err))
 			continue
 		}
@@ -149,7 +125,7 @@ func canonicalLearnableParam(name string) string {
 	case "effort":
 		return "reasoning.effort"
 	}
-	if strings.HasSuffix(name, "strict") {
+	if name == "strict" || toolStrictPath.MatchString(name) {
 		return "tools[].function.strict"
 	}
 	return ""

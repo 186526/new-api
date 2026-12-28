@@ -17,11 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 export * from './forwarding-routes-tab'
-export type {
-  AdvancedCustomEditorTab,
-  AdvancedCustomRouteGroup,
-  AdvancedCustomRouteRow,
-} from './types'
+export type { AdvancedCustomEditorTab } from './types'
 export * from './json-tab'
 export * from './management-tabs'
 export * from './route-mode-badges'

@@ -246,6 +246,78 @@ func TestTokenRedactionHookScriptsGroupGlobalAndUserKeys(t *testing.T) {
 	assert.Contains(t, payload.Data.Scripts, fmt.Sprintf("user:%d", redact))
 }
 
+func TestUserHookSwitchBoundsTokenBindings(t *testing.T) {
+	setupUserHookTestDB(t)
+	hookId := createUserHookThroughHandler(t, 7, "gateway", model.UserHookModeGateway, userHookTestScript)
+	createUserHookThroughHandler(t, 7, "redaction", model.UserHookModeRedact, userHookTestScript)
+	unbound := seedToken(t, model.DB, 7, "unbound", "token-unbound")
+	bound := seedToken(t, model.DB, 7, "bound", "token-bound")
+	bound.HookUserScriptId, bound.HookUserScriptEnabled = hookId, true
+	require.NoError(t, model.DB.Save(bound).Error)
+
+	create := func(name, key string, id int, enabled bool) (*httptest.ResponseRecorder, *model.Token) {
+		body := map[string]any{
+			"name": name, "key": key, "expired_time": -1, "remain_quota": 100,
+			"group": "default", "hook_user_script_id": id, "hook_user_script_enabled": enabled,
+		}
+		c, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 7)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		AddToken(c)
+		if recorder.Code != http.StatusOK || !decodeAPIResponse(t, recorder).Success {
+			return recorder, nil
+		}
+		var stored model.Token
+		require.NoError(t, model.DB.Where("name = ?", name).First(&stored).Error)
+		return recorder, &stored
+	}
+	update := func(token *model.Token, fields map[string]any) (*gin.Context, *httptest.ResponseRecorder) {
+		body := map[string]any{
+			"id": token.Id, "name": token.Name, "expired_time": -1, "remain_quota": 100,
+			"unlimited_quota": true, "group": "default",
+		}
+		for key, value := range fields {
+			body[key] = value
+		}
+		c, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, 7)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		return c, recorder
+	}
+
+	recorder, enabled := create("enabled", "token-enabled", hookId, true)
+	require.True(t, decodeAPIResponse(t, recorder).Success, recorder.Body.String())
+	assert.Equal(t, hookId, enabled.HookUserScriptId)
+	assert.True(t, enabled.HookUserScriptEnabled)
+
+	publishUserHookSetting(false, 10, 100)
+	recorder, _ = create("rejected", "token-rejected", hookId, true)
+	assert.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+
+	c, recorder := update(bound, map[string]any{"hook_user_script_enabled": false})
+	UpdateToken(c)
+	require.True(t, decodeAPIResponse(t, recorder).Success, recorder.Body.String())
+	require.NoError(t, model.DB.First(bound, bound.Id).Error)
+	assert.Equal(t, hookId, bound.HookUserScriptId)
+	assert.False(t, bound.HookUserScriptEnabled)
+
+	c, recorder = update(bound, map[string]any{"name": "renamed"})
+	UpdateToken(c)
+	require.True(t, decodeAPIResponse(t, recorder).Success, recorder.Body.String())
+	require.NoError(t, model.DB.First(bound, bound.Id).Error)
+	assert.Equal(t, "renamed", bound.Name)
+	assert.Equal(t, hookId, bound.HookUserScriptId)
+	assert.False(t, bound.HookUserScriptEnabled)
+
+	c, recorder = update(bound, map[string]any{"hook_user_script_enabled": true})
+	UpdateToken(c)
+	assert.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+
+	c, recorder = update(unbound, map[string]any{"hook_user_script_id": hookId, "hook_user_script_enabled": true})
+	UpdateToken(c)
+	assert.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+	require.NoError(t, model.DB.First(unbound, unbound.Id).Error)
+	assert.Zero(t, unbound.HookUserScriptId)
+}
+
 func TestUserHookTypesAnswerTheUserDeclaration(t *testing.T) {
 	c, recorder := userHookTestContext(t, http.MethodGet, "/api/user/hooks/types", "", 7)
 	GetUserHookTypes(c)

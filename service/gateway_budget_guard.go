@@ -1,8 +1,10 @@
 package service
 
 import (
+	"crypto/sha256"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
@@ -42,6 +44,16 @@ func GuardGatewayHookModel(c *gin.Context, info *relaycommon.RelayInfo, before, 
 // GuardGatewayBudgetHTTP inspects a fresh cursor so neither a failed guard
 // nor a redirect consumes any part of the transport's request body.
 func GuardGatewayBudgetHTTP(c *gin.Context, info *relaycommon.RelayInfo, req *http.Request) *types.NewAPIError {
+	if c != nil && req != nil {
+		if value, ok := c.Get("batch_transport"); ok {
+			if transport, ok := value.(batchTransport); ok && transport.info == info {
+				if transport.matches(req) {
+					return nil
+				}
+				return gatewayRefusal(c, errBudgetPrice)
+			}
+		}
+	}
 	scope := guardedScope(c, info)
 	if scope.Limits == (gatewaybudget.Limits{}) {
 		return nil
@@ -101,6 +113,12 @@ func guardGatewayPayload(c *gin.Context, info *relaycommon.RelayInfo, raw []byte
 			return refusal
 		}
 		if compactionFor(c, info) == nil {
+			session := info.Billing.(*BillingSession)
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			if err := session.budget.journal.MarkSent(c.Request.Context()); err != nil {
+				return gatewayRefusal(c, err)
+			}
 			return nil
 		}
 	}
@@ -169,9 +187,47 @@ func (session *BillingSession) reserveGatewayAttempt(c *gin.Context, scope gatew
 	if err := hold.reserve(c.Request.Context(), max(session.preConsumedQuota, amount)); err != nil {
 		return gatewayRefusal(c, err)
 	}
+	if err := hold.journal.MarkSent(c.Request.Context()); err != nil {
+		return gatewayRefusal(c, err)
+	}
 	if search != nil {
 		search.limits = scope.Limits
 		hold.search = search
 	}
 	return nil
+}
+
+// A batch reserves the aggregate in its own operation. The generic model
+// guard must never charge its envelope or the metadata reads a second time.
+type batchTransport struct {
+	info   *relaycommon.RelayInfo
+	method string
+	digest [32]byte
+	size   int64
+	target string
+}
+
+func BindBatchTransport(ctx *gin.Context, info *relaycommon.RelayInfo, target string, body []byte) {
+	path := info.RequestURLPath
+	if path != "/v1/batches" && path != "/v1/files" && !strings.HasPrefix(path, "/v1/files/") && !strings.HasPrefix(path, "/v1/batches/") {
+		return
+	}
+	ctx.Set("batch_transport", batchTransport{info: info, method: ctx.Request.Method, digest: sha256.Sum256(body), size: int64(len(body)), target: target})
+}
+
+func (transport batchTransport) matches(request *http.Request) bool {
+	if request.Method != transport.method || request.URL.String() != transport.target || request.ContentLength != transport.size {
+		return false
+	}
+	if request.GetBody == nil {
+		return transport.size == 0 && (request.Body == nil || request.Body == http.NoBody)
+	}
+	reader, err := request.GetBody()
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	hash := sha256.New()
+	count, err := io.Copy(hash, io.LimitReader(reader, transport.size+1))
+	return err == nil && count == transport.size && [32]byte(hash.Sum(nil)) == transport.digest
 }

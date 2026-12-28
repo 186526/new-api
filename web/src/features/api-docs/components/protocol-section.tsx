@@ -85,6 +85,8 @@ function groupBadgeText(t: TFunction, group: ApiProtocolGroupId): string {
 /** When a reader should pick this protocol over another one. */
 function protocolWhenToUse(t: TFunction, id: ApiProtocolId): string {
   switch (id) {
+    case 'files-batches':
+      return t('Upload batch.jsonl, submit a batch and download the results.')
     case 'openai-chat':
       return t('apiDocs.protocol.openaiChat.whenToUse', {
         defaultValue:
@@ -135,6 +137,7 @@ function protocolWhenToUse(t: TFunction, id: ApiProtocolId): string {
  */
 function responsePreview(protocol: ApiProtocolDoc): string {
   const replies: Record<ApiProtocolId, string> = {
+    'files-batches': JSON.stringify({ object: 'list', data: [] }, null, 2),
     'openai-chat': JSON.stringify(
       {
         id: 'chatcmpl-8f2c1d',
@@ -458,6 +461,7 @@ export function ProtocolSection(props: ProtocolSectionProps) {
             key={endpoint.id}
             baseUrl={props.baseUrl}
             endpointId={endpoint.id}
+            websocket={endpoint.stream === 'ws'}
             method={endpoint.method}
             model={
               endpoint.id === 'alpha-search'

@@ -56,6 +56,7 @@ import {
   USER_STATUS,
   USER_ROLE,
   ERROR_MESSAGES,
+  hasPendingInvitation,
   isUserDeleted,
 } from '../constants'
 import { getUserActionMessage } from '../lib'
@@ -188,7 +189,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const isAdmin = user.role >= USER_ROLE.ADMIN
   const isRoot = user.role === USER_ROLE.ROOT
 
-  if (isUserDeleted(user)) {
+  if (isUserDeleted(user) || hasPendingInvitation(user)) {
     return null
   }
 

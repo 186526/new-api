@@ -19,14 +19,18 @@ var taskArtifactKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,1
 const maxTaskArtifacts = 64
 
 func (a *TaskAdaptor) ListArtifacts(task *model.Task) ([]channel.TaskArtifact, error) {
-	if !a.hasHook(context.Background(), "listArtifacts") {
+	return a.ListArtifactsContext(context.Background(), task)
+}
+
+func (a *TaskAdaptor) ListArtifactsContext(parent context.Context, task *model.Task) ([]channel.TaskArtifact, error) {
+	if !a.hasHook(parent, "listArtifacts") {
 		return nil, nil
 	}
 	ctx, err := taskArtifactContext(task)
 	if err != nil {
 		return nil, err
 	}
-	value, err := a.plugin.Engine.Call(context.Background(), "listArtifacts", ctx)
+	value, err := a.plugin.Engine.Call(parent, "listArtifacts", ctx)
 	if err != nil {
 		return nil, fmt.Errorf("plugin artifact listing failed")
 	}

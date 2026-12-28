@@ -14,10 +14,12 @@ import (
 	"github.com/186526/new-api/middleware"
 	appmetrics "github.com/186526/new-api/pkg/metrics"
 	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	"github.com/186526/new-api/pkg/telemetry"
 	"github.com/186526/new-api/relay"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relay/requestplugin"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
 
@@ -69,6 +71,7 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
+	defer requestplugin.Report(c)
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	//originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 
@@ -97,6 +100,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	if newAPIError = requestplugin.Ingress(c, relayFormat); newAPIError != nil {
+		return
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
@@ -114,13 +120,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	servedFromCache := false
 	defer func() {
 		recovered := recover()
 		resultErr := newAPIError
 		if recovered != nil {
 			resultErr = types.NewError(fmt.Errorf("relay panic: %v", recovered), types.ErrorCodeBadResponse)
 		}
-		if relayFormat != types.RelayFormatOpenAIRealtime {
+		if !servedFromCache && relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr, perfmetrics.RequestLabels{
 				Username:         c.GetString("username"),
 				ChannelID:        common.GetContextKeyInt(c, constant.ContextKeyChannelId),
@@ -148,6 +155,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		recovered := recover()
 		if recovered == nil {
+			if newAPIError != nil {
+				service.CompleteGatewayRequest(c, relayInfo, false)
+			}
 			newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 			return
 		}
@@ -195,7 +205,9 @@ relayAttempts:
 			newAPIError = types.NewErrorWithStatusCode(requestErr, types.ErrorCodeDoRequestFailed, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
 			break
 		}
+		endRoute := telemetry.Step(c, "model.route")
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
+		endRoute()
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
@@ -207,7 +219,9 @@ relayAttempts:
 		// converts the body; a retry must not judge the same calls again or
 		// charge the caller twice.
 		if attemptIndex == 1 {
+			endJudge := telemetry.Step(c, "safeguard")
 			relay.AutoJudgeRequest(c, relayInfo)
+			endJudge()
 			if refusal := relay.AutoJudgeRefusal(c); refusal != nil {
 				newAPIError = refusal
 				break
@@ -230,16 +244,32 @@ relayAttempts:
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		endConversion := telemetry.Step(c, "request.prepare")
 		restoreRequest, preprocessErr := preprocessing.ApplyForAttempt(c, relayInfo)
+		endConversion()
 		if preprocessErr != nil {
 			newAPIError = preprocessErr
 			break
 		}
+		cacheWriter, cached := exactLookup(c, relayInfo, bodyStorage)
+		if cached != nil {
+			defer restoreRequest()
+			servedFromCache = true
+			newAPIError = deliverExact(c, relayInfo, cached)
+			return
+		}
 		attemptStart := time.Now()
 		health := beginChannelHealth(c, channel.Id, attemptStart)
 		newAPIError = func() *types.NewAPIError {
+			defer telemetry.Step(c, "model.attempt")()
+			telemetry.Model(c, relayInfo.OriginModelName, constant.GetChannelTypeName(channel.Type), attemptIndex)
 			var attemptErr *types.NewAPIError
 			defer restoreRequest()
+			if cacheWriter != nil {
+				c.Writer = cacheWriter
+				defer func() { c.Writer = cacheWriter.ResponseWriter }()
+			}
+			defer requestplugin.Attempt(c, relayInfo)()
 			finishResponse := middleware.StartHTTPResponseRedaction(c, relayFormat)
 			cleanEOF := false
 			defer func() { finishResponse(cleanEOF) }()
@@ -254,9 +284,18 @@ relayAttempts:
 				attemptErr = relayHandler(c, relayInfo)
 			}
 			stream := relayInfo.StreamStatus
+			reason := ""
+			if stream != nil {
+				reason = string(stream.EndReason())
+			}
+			telemetry.Finish(c, attemptErr != nil, reason, relayInfo.FirstResponseTime.Sub(attemptStart))
 			cleanEOF = attemptErr == nil && stream != nil && stream.EndReason() == relaycommon.StreamEndReasonEOF && !stream.HasErrors()
 			return attemptErr
 		}()
+		if refusal := requestplugin.Refusal(c); refusal != nil {
+			newAPIError = refusal
+			break
+		}
 		if !relayInfo.IsChannelTest {
 			duration := time.Since(attemptStart)
 			appmetrics.ObserveUpstreamAttempt(appmetrics.UpstreamAttempt{
@@ -270,6 +309,8 @@ relayAttempts:
 
 		if newAPIError == nil {
 			service.CompleteGatewayRequest(c, relayInfo, perfmetrics.ClassifyRelayOutcome(c.Request.Context(), relayInfo, nil) == perfmetrics.OutcomeSuccess)
+			service.MirrorGatewayRequest(c, gatewayReplayHost{})
+			cacheWriter.save(c, relayInfo)
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return

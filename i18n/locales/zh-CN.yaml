@@ -2,8 +2,12 @@
 # 中文（简体）翻译文件
 
 # Errors returned to AI clients
+playground.dubias_invalid: "模型指纹请求无效。"
+playground.dubias_unavailable: "模型指纹分析暂时不可用。"
 gateway.budget_unbounded: "无法确定本次请求的最高费用。"
 gateway.budget_exceeded: "本次请求将超出费用上限。"
+gateway.request_plugin_failed: "请求处理失败，请稍后重试。"
+gateway.request_rejected: "网关规则已拒绝该请求。"
 gateway.budget_unavailable: "共享预算服务暂时不可用，请稍后重试。"
 gateway.budget_session_required: "当前费用限制要求提供会话标识。"
 gateway.virtual_denied: "当前没有符合请求条件且可用的模型。"
@@ -35,6 +39,8 @@ distributor.invalid_request_parse_model: "无法解析模型"
 quota.user_insufficient: "用户额度不足, 剩余额度: {{.Remaining}}"
 quota.pre_consume_insufficient: "预扣费额度失败, 用户剩余额度: {{.Remaining}}, 需要预扣费额度: {{.Required}}"
 quota.subscription_insufficient: "订阅额度不足或未配置订阅: {{.Error}}"
+invitation.unavailable: "邀请不可用或信息有误"
+relay.upstream_no_output: "上游在输出内容前结束了响应"
 relay.model_price_not_configured: "模型 {{.Model}} 的价格尚未由管理员配置，暂时无法使用，请联系站点管理员开启该模型；Model {{.Model}} has not been priced by the administrator yet. Please contact the site administrator to enable this model."
 relay.model_price_not_configured_admin: "模型 {{.Model}} 的价格未配置。请前往「系统设置 → 运营设置」开启自用模式，或在「系统设置 → 分组与模型定价设置」中为该模型配置价格；Model {{.Model}} price not configured. Go to System Settings → Operation Settings to enable self-use mode, or configure the model price in System Settings → Group & Model Pricing."
 relay.task_usage_price_unsupported: "模型 {{.Model}} 使用了任务用量表达式；请为普通转发配置常规定价，并为插件单独配置计费表达式"

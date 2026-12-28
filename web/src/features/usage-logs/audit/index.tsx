@@ -32,6 +32,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditLogViewer } from './components/audit-log-viewer'
+import { BatchReviewDialog } from './components/batch-review-dialog'
 import { QuotaReconciliationDialog } from './components/quota-reconciliation-dialog'
 
 const quotaReconciliationAvailable = false
@@ -94,6 +95,13 @@ export function AuditLogs() {
     <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>{t('Audit Logs')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        {effectiveScope === 'all' && user && (
+          <BatchReviewDialog
+            key={user.id}
+            userId={user.id}
+            canConfirm={user.role === ROLE.SUPER_ADMIN}
+          />
+        )}
         {quotaReconciliationAvailable && effectiveScope === 'all' && (
           <QuotaReconciliationDialog
             key={userId}

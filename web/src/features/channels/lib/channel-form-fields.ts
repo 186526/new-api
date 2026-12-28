@@ -87,6 +87,7 @@ export const baseChannelFormSchema = z.object({
   key_mode: z.enum(['append', 'replace']).optional(), // For editing multi-key channels
   // Channel extra settings (stored in setting JSON, not sent directly)
   force_format: z.boolean().optional(),
+  no_charge_empty_failure: z.boolean().optional(),
   thinking_to_content: z.boolean().optional(),
   balance_source: z.enum(['openai', 'commandcode']).optional(),
   proxy: z

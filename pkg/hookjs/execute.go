@@ -173,7 +173,7 @@ type runnerFactory interface {
 }
 
 type runtimeBundle struct {
-	factory func() (runnerFactory, error)
+	factory func(context.Context) (runnerFactory, error)
 }
 
 // Runtime is a Hook implementation backed by reusable QuickJS instances.
@@ -184,15 +184,6 @@ type Runtime struct {
 	factory runnerFactory
 	pool    *instancePool[runner]
 }
-
-// wasmCompilationCache is implemented by wazero.CompilationCache in the
-// tagged runtime, while this interface keeps the default build independent of
-// the wasm dependency.
-type wasmCompilationCache interface {
-	Close(context.Context) error
-}
-
-var processCompilationCache wasmCompilationCache
 
 // New creates a Hook runtime for source. The embedded QuickJS payload is
 // compiled once and its compilation cache is shared by every instance.
@@ -223,7 +214,7 @@ func newRuntime(ctx context.Context, source string, config Config, compileOnly b
 	if err != nil {
 		return nil, err
 	}
-	factory, err := bundle.factory()
+	factory, err := bundle.factory(ctx)
 	if err != nil {
 		return nil, err
 	}

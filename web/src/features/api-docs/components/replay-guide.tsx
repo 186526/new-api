@@ -26,6 +26,7 @@ import { HookSection } from './hook-section'
 const SAMPLE_GATEWAY_POLICY = `{
   "enabled": true,
   "replay": true,
+  "replay_capture": true,
   "sample_percent": 1,
   "shadow_quota": 10000
 }`
@@ -196,10 +197,17 @@ export function ReplayGuide() {
             })}
           />
           <p className='text-muted-foreground'>
-            {t('apiDocs.replay.capture.body', {
-              defaultValue:
-                'Both enabled and replay must be true. sample_percent defaults to 1: it captures 1% of reliable sessions, 100 captures every session, and 0 turns sampling off. Retries, incomplete streams, conversion diagnostics and failures are always kept.',
-            })}
+            {t(
+              'Both enabled and replay must be true. When omitted, replay_capture follows replay.'
+            )}{' '}
+            {t(
+              'Add replay_capture only after every backend is upgraded. Set it to false to pause capture while keeping history and budgeted jobs available.'
+            )}
+          </p>
+          <p className='text-muted-foreground'>
+            {t(
+              'sample_percent defaults to 1%. At 0%, successful requests with or without warnings are skipped. Failures, retries, conversion errors and interrupted streams take priority while capture is on and space remains.'
+            )}
           </p>
           <p className='text-muted-foreground'>
             {t('apiDocs.replay.capture.session', {
@@ -222,10 +230,9 @@ export function ReplayGuide() {
           })}
         >
           <p className='text-muted-foreground'>
-            {t('apiDocs.replay.find.body', {
-              defaultValue:
-                'Each logged request names its snapshot under other.admin_info.replay_id, and Import to Playground opens /playground?mode=replay&replay_id=<id> with that snapshot selected.',
-            })}
+            {t(
+              'After a successful save, other.admin_info.replay_id links the log to the snapshot in Playground.'
+            )}
           </p>
           <DocsCode
             title='GET /api/replays'
@@ -249,10 +256,14 @@ export function ReplayGuide() {
           })}
         >
           <p className='text-muted-foreground'>
-            {t('apiDocs.replay.keep.body', {
-              defaultValue:
-                'Snapshots and jobs are kept for 7 days. A body that is protected, fails redaction, exceeds 2 MiB, or belongs to a path with no supported protocol keeps only its metadata, and cannot be compared, replayed, edited or sent.',
-            })}
+            {t(
+              'Snapshots and reports expire within seven days. Protected, unsupported or unredactable bodies and bodies over 2 MiB leave only metadata.'
+            )}
+          </p>
+          <p className='text-muted-foreground'>
+            {t(
+              'Split deployments require REPLAY_REDIS_CONN_STRING. If the replay store is full or unavailable, new snapshots are skipped. Only budgets and cancellation markers use the primary Redis.'
+            )}
           </p>
         </HookSection>
 

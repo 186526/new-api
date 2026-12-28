@@ -1,4 +1,13 @@
 {
+  "Dubias analysis unavailable: %s": "模型指纹分析暂时不可用，%s",
+  "plugin binding synchronization failed": "插件绑定同步失败",
+  "gateway budget heartbeat failed": "网关预算续期失败",
+  "gateway budget recovery failed: %s": "网关预算恢复失败，%s",
+  "prompt cache notification failed": "提示词缓存告警失败",
+  "failed to persist prompt cache usage: %s": "保存提示词缓存用量失败，%s",
+  "failed to publish invitation grant %d: %s": "同步邀请权益 %d 失败，%s",
+  "invitation maintenance failed: %s": "邀请维护失败，%s",
+  "trace export shutdown failed": "停止追踪导出失败",
   "session batch polling failed (operation=%s): %v": "批次会话用量查询失败（操作=%s）：%v",
   "session usage retry buffer is full (operation=%s)": "会话用量补写队列已满（操作=%s）",
   "session usage persistence failed (operation=%s): %v": "会话用量持久化失败（操作=%s）：%v",

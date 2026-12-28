@@ -176,11 +176,11 @@ export const meta = {
       examples: [{ label: "01-series 720P 6s", facts: { seconds: 6 } }],
     },
   ],
-  // MiniMax request and response bodies, for clients and for a downstream New
-  // API gateway. The task id of a query is a path parameter on both versions,
-  // where MiniMax /v1 reads it from the query string.
+  // Retain path-based queries for downstream gateways alongside MiniMax v1.
   routes: [
     { method: "POST", path: "/hailuo/v1/video_generation", type: "submit", decode: "createTask", render: "taskCreated", models: V1_MODELS },
+    { method: "GET", path: "/hailuo/v1/query/video_generation", type: "query", taskIdParam: "task_id", render: "taskStatus" },
+    { method: "GET", path: "/hailuo/v1/files/retrieve", type: "query", taskIdParam: "file_id", render: "fileRetrieve" },
     { method: "GET", path: "/hailuo/v1/query/video_generation/:task_id", type: "query", render: "taskStatus" },
     { method: "POST", path: "/hailuo/v2/video_generation", type: "submit", decode: "createH3Task", render: "taskCreated", models: H3_MODELS },
     { method: "GET", path: "/hailuo/v2/query/video_generation/:task_id", type: "query", render: "h3TaskStatus" },
@@ -416,15 +416,29 @@ function h3HasVisualContent(content) {
   });
 }
 
-// ratio is mandatory upstream and `adaptive` is only meaningful when the
-// aspect ratio can be inherited from a visual input.
+// Audio is a reference for ratio selection, but not for the image-to-video action.
 function h3Ratio(req, content) {
   const metadata = req.metadata || {};
   const ratio = trimmed(metadata.ratio);
-  if (!ratio) return h3HasVisualContent(content) ? "adaptive" : "16:9";
+  const hasReference = h3HasVisualContent(content) || content.some((item) => item && item.type === "audio_url");
+  if (!ratio) return hasReference ? "adaptive" : "16:9";
   if (!H3_RATIOS.includes(ratio)) throw new Error(H3_MODEL + " ratio must be one of " + H3_RATIOS.join(", "));
-  if (ratio === "adaptive" && !h3HasVisualContent(content)) throw new Error(H3_MODEL + " ratio adaptive requires an image or video input");
+  if (ratio === "adaptive" && !hasReference) throw new Error(H3_MODEL + " ratio adaptive requires an image or video input or an audio reference");
   return ratio;
+}
+
+// Native bodies keep the vendor's defaults. Bill against the highest possible
+// tier until MiniMax supplies the actual duration and resolution at completion.
+function h3Request(req, model) {
+  const body = req.vendorBody;
+  if (!body) return { content: h3Content(req), duration: h3Duration(req.duration, model), resolution: h3Resolution(req, model) };
+  const resolutions = H3_SPECS[model].resolutions;
+  const resolution = trimmed(body.resolution).toUpperCase();
+  return {
+    content: validateH3Content(body.content),
+    duration: body.duration == null || body.duration === "" ? H3_MAX_DURATION : h3Duration(body.duration, model),
+    resolution: resolutions.includes(resolution) ? resolution : resolutions[resolutions.length - 1],
+  };
 }
 
 function h3QueryTask(body) {
@@ -470,32 +484,26 @@ function nativeBody(ctx) {
   if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
   const body = plainObject(ctx.body.value);
   if (!body) throw new Error("request body must be an object");
+  if (typeof body.model !== "string" || !body.model.trim()) throw new Error("model is required");
+  if (body.callback_url != null) throw new Error("callback_url is not supported; query the task instead");
   return body;
 }
 
-// The decoders move the vendor fields to where the OpenAI-style requests carry
-// them, so buildSubmitRequest sends MiniMax the body the client sent.
+const V2_ERROR_TYPES = { 401: "authorized_error", 402: "insufficient_balance_error", 403: "authorized_error", 422: "unprocessable_entity_error", 429: "rate_limit_error" };
+
 export const native = {
   createTask: function (ctx) {
     const body = nativeBody(ctx);
-    const requestBody = Object.assign(definedFields(body, ["prompt", "duration", "resolution"]), {
-      model: body.model,
-      metadata: definedFields(body, V1_METADATA_FIELDS),
-    });
-    const hasImage = hasHailuoImage(requestBody, false);
-    const duration = requestBody.duration === undefined ? undefined : Number(requestBody.duration);
-    validateHailuoCombo(body.model, duration, outboundResolution(requestBody, body.model), hasImage);
-    return { kind: "submit", model: body.model, action: hasImage ? "image_to_video" : "text_to_video", requestBody: requestBody };
+    const hasImage = hasHailuoImage({ metadata: body }, false);
+    validateHailuoCombo(body.model, body.duration, outboundResolution(body, body.model), hasImage);
+    return { kind: "submit", model: body.model, action: hasImage ? "image_to_video" : "text_to_video", requestBody: { model: body.model, vendorBody: body } };
   },
   createH3Task: function (ctx) {
     const body = nativeBody(ctx);
     if (!Array.isArray(body.content)) throw new Error("content must be an array");
     const content = validateH3Content(body.content);
-    const requestBody = Object.assign(definedFields(body, ["duration", "resolution"]), {
-      model: body.model,
-      metadata: definedFields(body, ["content", "ratio"].concat(H3_METADATA_FIELDS)),
-    });
-    return { kind: "submit", model: body.model, action: h3HasVisualContent(content) ? "image_to_video" : "text_to_video", requestBody: requestBody };
+    h3Duration(body.duration, isH3(body.model) ? body.model : H3_MODEL);
+    return { kind: "submit", model: body.model, action: h3HasVisualContent(content) ? "image_to_video" : "text_to_video", requestBody: { model: body.model, vendorBody: body } };
   },
   // MiniMax answers /v1 with a base_resp envelope and /v2 with a bare task_id.
   taskCreated: function (ctx, task) {
@@ -508,6 +516,7 @@ export const native = {
   taskStatus: function (ctx, task) {
     const data = plainObject(task.data) || {};
     const output = Object.assign({}, data, { task_id: task.task_id });
+    if (trimmed(output.file_id)) output.file_id = task.task_id;
     if (task.status === "FAILURE") output.status = "Fail";
     else if (typeof data.status !== "string") output.status = task.status === "IN_PROGRESS" ? "Processing" : "Queueing";
     return output;
@@ -523,10 +532,20 @@ export const native = {
     } else if (!current) {
       output.status = task.status === "IN_PROGRESS" ? "running" : "queued";
     }
-    return Object.assign({}, data, { task: output });
+    return current ? Object.assign({}, data, { task: output }) : { task: output };
   },
-  // MiniMax reports a rejected call in base_resp on both versions.
+  fileRetrieve: function (ctx, task) {
+    const video = (ctx.artifacts || {}).video;
+    if (task.status !== "SUCCESS" || !video || !trimmed(video.url) || !artifactFileID(task)) throw new Error("artifact_not_found");
+    const file = { file_id: task.task_id, filename: task.task_id + ".mp4", purpose: "video_generation", download_url: video.url };
+    if (Number(task.finished_at) > 0) file.created_at = Number(task.finished_at);
+    return { file: file, base_resp: { status_code: 0, status_msg: "success" } };
+  },
   error: function (ctx, error) {
+    if (String(ctx.path || "").includes("/v2/")) {
+      const type = V2_ERROR_TYPES[error.httpStatus] || (error.httpStatus >= 500 ? "server_error" : "bad_request_error");
+      return { type: "error", error: { type: type, message: error.message, http_code: String(error.httpStatus) }, request_id: error.requestId || "" };
+    }
     return { base_resp: { status_code: error.httpStatus, status_msg: error.message } };
   },
 };
@@ -536,26 +555,21 @@ export function buildSubmitRequest(ctx) {
   const model = ctx.upstreamModel;
   const metadata = req.metadata || {};
   if (isH3(model)) {
-    const content = h3Content(req);
-    const h3Body = Object.assign(
-      {
-        model: model,
-        content: content,
-        resolution: h3Resolution(req, model),
-        duration: h3Duration(req.duration, model),
-        ratio: h3Ratio(req, content),
-      },
-      definedFields(metadata, H3_METADATA_FIELDS)
-    );
+    const h3 = h3Request(req, model);
+    const h3Body = req.vendorBody
+      ? Object.assign({}, req.vendorBody, { model: model })
+      : Object.assign({ model: model, ratio: h3Ratio(req, h3.content) }, h3, definedFields(metadata, H3_METADATA_FIELDS));
     return {
       url: apiRoot(ctx) + "/v2/video_generation",
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
       body: h3Body,
-      action: h3HasVisualContent(content) ? "image_to_video" : "text_to_video",
+      action: h3HasVisualContent(h3.content) ? "image_to_video" : "text_to_video",
     };
   }
-  const body = Object.assign(
+  const hasImage = hasHailuoImage(req.vendorBody ? { metadata: req.vendorBody } : req, false);
+  if (req.vendorBody) validateHailuoCombo(model, req.vendorBody.duration, outboundResolution(req.vendorBody, model), hasImage);
+  const body = req.vendorBody ? Object.assign({}, req.vendorBody, { model: model }) : Object.assign(
     {
       model: model,
       prompt: req.prompt || undefined,
@@ -569,7 +583,7 @@ export function buildSubmitRequest(ctx) {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
     body: body,
-    action: hasHailuoImage(req, false) ? "image_to_video" : "text_to_video",
+    action: hasImage ? "image_to_video" : "text_to_video",
   };
 }
 
@@ -594,10 +608,11 @@ export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const model = ctx.upstreamModel || req.model;
   if (isH3(model)) {
-    const content = h3Content(req);
+    const h3 = h3Request(req, model);
+    const content = h3.content;
     return {
-      seconds: h3Duration(req.duration, model),
-      resolution: h3Resolution(req, model),
+      seconds: h3.duration,
+      resolution: h3.resolution,
       input_images: content.filter(function (item) {
         return item && item.type === "image_url";
       }).length,
@@ -610,7 +625,17 @@ export function extractUsage(ctx) {
         : 0,
     };
   }
-  return { seconds: outboundDuration(req), resolution: outboundResolution(req, model), input_images: 0, input_video_seconds: 0 };
+  const body = req.vendorBody || req;
+  const resolution = req.vendorBody ? nativeResolution(body, model) : outboundResolution(body, model);
+  return { seconds: outboundDuration(body), resolution: resolution, input_images: 0, input_video_seconds: 0 };
+}
+
+function nativeResolution(body, model) {
+  if (!isModernHailuo(model)) return V1_MODELS.includes(model) ? "720P" : "1080P";
+  if (body.resolution == null) return defaultResolution(model);
+  const tier = trimmed(body.resolution).toUpperCase();
+  if (tier === "512P" && model === "MiniMax-Hailuo-02" && !body.last_frame_image && hasHailuoImage({ metadata: body }, false)) return tier;
+  return tier === "768P" ? tier : "1080P";
 }
 
 export function buildQueryRequest(ctx) {
@@ -868,6 +893,7 @@ protocols.openai_video = {
       if (req.seconds !== undefined) req.seconds = Number(req.seconds);
       else if (req.duration !== undefined) req.seconds = Number(req.duration);
     }
+    delete req.vendorBody;
     const seconds = req.seconds === undefined ? req.duration : req.seconds;
     if (seconds !== undefined) req.duration = Number(seconds);
     if (hasInputReferenceFile) {

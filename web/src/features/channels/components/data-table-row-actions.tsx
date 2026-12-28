@@ -71,6 +71,7 @@ import {
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
+import { ParamLearningDialog } from './dialogs/param-learning-dialog'
 
 interface DataTableRowActionsProps {
   row: Row<Channel>
@@ -84,6 +85,12 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [learningOpen, setLearningOpen] = useState(false)
+  const canRead = hasPermission(
+    currentUser,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.READ
+  )
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
 
@@ -280,6 +287,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuShortcut>
           </DropdownMenuItem>
 
+          {canRead && (
+            <DropdownMenuItem onClick={() => setLearningOpen(true)}>
+              {t('Learned parameters')}
+            </DropdownMenuItem>
+          )}
           {/* Query Balance */}
           <DropdownMenuItem onClick={handleQueryBalance}>
             {t('Query Balance')}
@@ -365,6 +377,18 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {canRead && learningOpen && (
+        <ParamLearningDialog
+          key={channel.id}
+          channel={channel}
+          canClear={hasPermission(
+            currentUser,
+            ADMIN_PERMISSION_RESOURCES.CHANNEL,
+            ADMIN_PERMISSION_ACTIONS.OPERATE
+          )}
+          close={() => setLearningOpen(false)}
+        />
+      )}
 
       <ConfirmDialog
         open={deleteConfirmOpen}

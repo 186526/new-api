@@ -130,6 +130,7 @@ export const Route = createRootRouteWithContext<{
     const publicAuthenticationRoute =
       [
         '/sign-in',
+        '/invite',
         '/otp',
         '/oauth',
         '/forgot-password',

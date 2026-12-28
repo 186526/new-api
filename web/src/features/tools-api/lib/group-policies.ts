@@ -18,8 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-export const GROUP_POLICIES_OPTION = 'websearch_setting.group_policies'
-
 export const TOOL_ENDPOINTS = {
   'tools/search': '/v1/tools/search',
   'tools/fetch': '/v1/tools/fetch',
@@ -45,12 +43,7 @@ export const TOOL_PROVIDERS = [
   'local',
 ]
 
-export const TOOL_POLICY_MODES = [
-  'inherit',
-  'disabled',
-  'prefer',
-  'only',
-] as const
+const TOOL_POLICY_MODES = ['inherit', 'disabled', 'prefer', 'only'] as const
 const policyMode = z.enum(TOOL_POLICY_MODES)
 
 export const TOOL_POLICY_LABELS = {
@@ -79,7 +72,7 @@ export function supportsToolContract(
   )
 }
 
-export function usesProviderOrder(mode: z.infer<typeof policyMode>) {
+function usesProviderOrder(mode: z.infer<typeof policyMode>) {
   return mode === 'prefer' || mode === 'only'
 }
 const groupPolicy = z.record(
@@ -223,14 +216,6 @@ export function updateGroupPolicies(
   if (Object.keys(groupRules).length === 0) delete nextPolicies[group]
   else return { ...nextPolicies, [group]: groupRules }
   return nextPolicies
-}
-
-export function getGroupPoliciesOption(
-  options: { key: string; value: string }[] | undefined
-) {
-  return readGroupPolicies(
-    options?.find((option) => option.key === GROUP_POLICIES_OPTION)?.value
-  )
 }
 
 export type { GroupPolicies }

@@ -1,8 +1,10 @@
 package jsplugin
 
 type RouteBinding struct {
-	Plugin *LoadedPlugin
-	Route  Route
+	Plugin    *LoadedPlugin
+	Route     Route
+	Pinned    bool
+	OwnPrefix bool
 }
 
 type ProtocolBinding struct {
@@ -39,6 +41,7 @@ type PinnedRoute struct {
 	Generation *RoutingGeneration
 	Plugin     *LoadedPlugin
 	Route      Route
+	Candidates []RouteBinding
 }
 
 // PinnedEndpoint carries the exact generation and endpoint candidates selected

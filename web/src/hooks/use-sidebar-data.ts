@@ -184,17 +184,15 @@ export function useSidebarData(): SidebarData {
           {
             title: t('Gateway Hook'),
             url: '/system-settings/hooks/scripts',
+            activeUrls: ['/system-settings/hooks'],
+            configUrls: ['/system-settings/hooks'],
             icon: FileCode2,
             requiredRole: ROLE.SUPER_ADMIN,
           },
           {
             title: t('System Settings'),
             url: '/system-settings/site',
-            activeUrls: [
-              '/system-settings',
-              '/system-settings/hooks',
-              '/system-settings/hooks/scripts',
-            ],
+            activeUrls: ['/system-settings'],
             icon: Settings,
             requiredRole: ROLE.SUPER_ADMIN,
           },

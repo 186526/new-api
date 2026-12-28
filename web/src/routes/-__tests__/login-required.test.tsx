@@ -112,6 +112,7 @@ async function createSiteRouter(href: string) {
     '/pricing',
     '/about',
     '/dashboard',
+    '/invite',
     '/sign-up',
     '/register',
     '/sign-in',
@@ -180,6 +181,7 @@ test.each([
   '/forgot-password',
   '/reset',
   '/user/reset',
+  '/invite',
 ])('anonymous authentication entry %s remains reachable', async (href) => {
   const { router } = await createSiteRouter(`${href}?code=callback#continue`)
   await router.load()
@@ -194,6 +196,7 @@ test.each([
   '/about',
   '/dashboard',
   '/missing',
+  '/invite/extra',
   '/sign-in/extra',
   '/otp/extra',
   '/oauth/github/extra',

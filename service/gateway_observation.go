@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/model"
+	appmetrics "github.com/186526/new-api/pkg/metrics"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relay/modelpath"
 	"github.com/186526/new-api/service/cachebreakdiff"
@@ -27,14 +29,16 @@ const snapshotLimit = 2 << 20
 const fingerprintLimit = 8 << 20
 
 type gatewayObservation struct {
-	owner            *gin.Context
-	info             *relaycommon.RelayInfo
-	snapshot         replay.Snapshot
-	history          *cachebreakdiff.History
-	turn             cachebreakdiff.Turn
-	evidence         *cachebreakdiff.Evidence
-	sample, complete bool
-	bytes            int
+	traffic                                     trafficObservation
+	owner                                       *gin.Context
+	info                                        *relaycommon.RelayInfo
+	snapshot                                    replay.Snapshot
+	history                                     *cachebreakdiff.History
+	turn                                        cachebreakdiff.Turn
+	evidence                                    *cachebreakdiff.Evidence
+	sample, complete, capture, failed, finished bool
+	pending                                     []*model.ReplayLog
+	bytes                                       int
 }
 
 func observation(c *gin.Context) *gatewayObservation {
@@ -65,7 +69,11 @@ func BeginGatewayObservation(c *gin.Context, frame bool) func() {
 	if !policy.Enabled || c.Request == nil || c.Request.Method != "POST" || !gatewayRequestPath(c.Request.URL.Path) || observation(c) != nil {
 		return func() {}
 	}
-	if !policy.CacheDiff && !policy.Replay && len(policy.Limits) == 0 && len(policy.Routes) == 0 {
+	capture := policy.CaptureEnabled() && replay.StorageAvailable()
+	if policy.CaptureEnabled() && !capture {
+		appmetrics.ObserveReplay("skip", "storage")
+	}
+	if !policy.CacheDiff && !capture && len(policy.Limits) == 0 && len(policy.Routes) == 0 && len(policy.Experiments) == 0 {
 		return func() {}
 	}
 	raw := readObservationBody(c, frame)
@@ -87,12 +95,13 @@ func BeginGatewayObservation(c *gin.Context, frame bool) func() {
 		snapshot.Model = nested.Get("model").String()
 	}
 	c.Set("gateway_input_model", snapshot.Model)
-	if !policy.CacheDiff && !policy.Replay {
+	if !policy.CacheDiff && !capture && len(policy.Experiments) == 0 {
 		return func() {}
 	}
 	protected := redaction.IsProtectedRequest(c.Request.Context())
-	snapshot.MetadataOnly = protected || len(raw) == 0 || len(raw) > snapshotLimit || !policy.Replay
-	current := &gatewayObservation{owner: c, snapshot: snapshot}
+	snapshot.MetadataOnly = protected || len(raw) == 0 || len(raw) > snapshotLimit || !capture
+	current := &gatewayObservation{owner: c, snapshot: snapshot, capture: capture}
+	current.traffic.mirrorSafe = len(policy.Experiments) > 0 && !snapshot.MetadataOnly && !frame && mirrorSafeRequest(snapshot.Path, raw)
 	current.snapshot.Input = current.sanitize(raw)
 	if policy.CacheDiff && session != "" && !protected && len(raw) > 0 {
 		current.turn.Input = cachebreakdiff.Fingerprint(raw)
@@ -109,7 +118,7 @@ func BeginGatewayObservation(c *gin.Context, frame bool) func() {
 	}
 	current.sample = policy.SamplePercent > 0 && sampleBucket(bucket) < policy.SamplePercent
 	c.Set(captureKey, current)
-	return func() { current.finish(policy.Replay) }
+	return func() { current.finish() }
 }
 
 func sampleBucket(key string) int {
@@ -235,6 +244,9 @@ func observeGatewayRequest(c *gin.Context, info *relaycommon.RelayInfo, converte
 		return
 	}
 	current.info = info
+	if current.traffic.mirrorSafe {
+		current.traffic.mirrorSafe = !target.logical && mirrorSafeRequest(target.Path, target.Body)
+	}
 	current.snapshot.ResolvedModel = info.OriginModelName
 	protocol := string(info.GetFinalRequestRelayFormat())
 	name := target.Model()
@@ -282,8 +294,28 @@ func ObserveGatewayCacheRead(c *gin.Context, count *int32) {
 	}
 }
 
-func (o *gatewayObservation) shouldSave() bool {
-	return o.sample || len(o.snapshot.Attempts) > 1 || o.info != nil && (len(o.info.ConversionDiagnostics()) > 0 || o.info.StreamStatus.IncompleteEnd() || upstreamhealth.ObservedFailure(o.owner))
+func (o *gatewayObservation) captureReason() string {
+	if !o.capture || !gatewaypolicy.Get().CaptureEnabled() {
+		return ""
+	}
+	if len(o.snapshot.Attempts) > 1 || o.info != nil && o.info.RetryIndex > 0 {
+		return "retry"
+	}
+	if o.info != nil {
+		if o.info.HasConversionError() {
+			return "conversion_error"
+		}
+		if o.info.IsStream && o.info.StreamStatus.IncompleteEnd() {
+			return "interrupted"
+		}
+	}
+	if o.failed || upstreamhealth.ObservedFailure(o.owner) || o.owner.GetBool("gateway_semantic_failure") {
+		return "failure"
+	}
+	if o.sample && o.complete {
+		return "sample"
+	}
+	return ""
 }
 
 func appendGatewayDiagnostics(c *gin.Context, info *relaycommon.RelayInfo, other *model.LogOther, failed bool) {
@@ -298,9 +330,6 @@ func appendGatewayDiagnostics(c *gin.Context, info *relaycommon.RelayInfo, other
 	if current == nil {
 		return
 	}
-	if failed {
-		current.sample = true
-	}
 	if current.info != nil && info != current.info {
 		return
 	}
@@ -309,13 +338,15 @@ func appendGatewayDiagnostics(c *gin.Context, info *relaycommon.RelayInfo, other
 		report.Read = current.evidence.Tokens()
 		other.SetAdmin("cache_break", report)
 	}
-	if gatewaypolicy.Get().Replay && current.shouldSave() {
-		other.SetAdmin("replay_id", current.snapshot.ID)
+	if current.capture && !current.finished {
+		current.failed = current.failed || failed
+		current.pending = append(current.pending, other.AwaitReplay())
 	}
 }
 
 func CompleteGatewayRequest(c *gin.Context, info *relaycommon.RelayInfo, success bool) {
 	if current := observation(c); current != nil && info != nil && info == current.info {
+		current.failed = current.failed || !success
 		current.complete = success && !info.StreamStatus.IncompleteEnd() && !c.GetBool("gateway_semantic_failure")
 		if current.complete && len(current.snapshot.Attempts) > 0 {
 			last := &current.snapshot.Attempts[len(current.snapshot.Attempts)-1]
@@ -326,18 +357,43 @@ func CompleteGatewayRequest(c *gin.Context, info *relaycommon.RelayInfo, success
 	}
 }
 
-func (o *gatewayObservation) finish(record bool) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(o.owner.Request.Context()), 500*time.Millisecond)
-	defer cancel()
-	if o.complete && o.history != nil && len(o.turn.Output) > 0 && len(o.turn.Input) > 0 {
-		o.history.Commit(ctx, o.turn)
-	}
-	if !record || !o.shouldSave() && o.owner.Writer.Status() < 400 && o.info == nil {
+func (o *gatewayObservation) finish() {
+	if o.finished {
 		return
 	}
-	if !o.complete || o.shouldSave() {
-		if err := replay.Save(ctx, o.snapshot); err != nil {
-			common.SysError(common.LogText("failed to save gateway replay %s", o.snapshot.ID))
+	o.finished = true
+	id := ""
+	defer func() {
+		for _, pending := range o.pending {
+			pending.Flush(o.owner, id)
 		}
+		o.pending = nil
+	}()
+	parent := context.WithoutCancel(o.owner.Request.Context())
+	o.dispatchTraffic()
+	if o.complete && o.history != nil && len(o.turn.Output) > 0 && len(o.turn.Input) > 0 {
+		ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+		o.history.Commit(ctx, o.turn)
+		cancel()
 	}
+	if !o.capture {
+		return
+	}
+	reason := o.captureReason()
+	if reason == "" {
+		appmetrics.ObserveReplay("skip", "policy")
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
+	defer cancel()
+	if err := replay.Save(ctx, o.snapshot); err != nil {
+		reason := "storage"
+		if errors.Is(err, replay.ErrCapacity) {
+			reason = "capacity"
+		}
+		appmetrics.ObserveReplay("failure", reason)
+		return
+	}
+	id = o.snapshot.ID
+	appmetrics.ObserveReplay("capture", reason)
 }

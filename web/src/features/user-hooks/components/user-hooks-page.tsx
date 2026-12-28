@@ -60,6 +60,9 @@ function ErrorCard(props: { onRetry: () => void }) {
             <EmptyDescription>
               {t('hooks.user.availabilityHelp')}
             </EmptyDescription>
+            <p className='text-muted-foreground text-xs'>
+              {t('Console → Admin → Gateway Hook → User Hook')}
+            </p>
           </EmptyHeader>
           <EmptyContent>
             <Button variant='outline' onClick={props.onRetry}>
@@ -87,6 +90,9 @@ function UserHooksUnavailable() {
             <EmptyDescription>
               {t('hooks.user.availabilityHelp')}
             </EmptyDescription>
+            <p className='text-muted-foreground text-xs'>
+              {t('Console → Admin → Gateway Hook → User Hook')}
+            </p>
           </EmptyHeader>
         </Empty>
       </CardContent>

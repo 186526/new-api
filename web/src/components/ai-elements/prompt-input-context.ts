@@ -1,0 +1,83 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+'use client'
+import type { FileUIPart } from 'ai'
+import { createContext, type RefObject, useContext } from 'react'
+
+// ============================================================================
+// Provider Context & Types
+// ============================================================================
+
+export type AttachmentsContext = {
+  files: (FileUIPart & { id: string })[]
+  add: (files: File[] | FileList) => void
+  remove: (id: string) => void
+  clear: () => void
+  openFileDialog: () => void
+  fileInputRef: RefObject<HTMLInputElement | null>
+}
+
+type TextInputContext = {
+  value: string
+  setInput: (v: string) => void
+  clear: () => void
+}
+
+export type PromptInputControllerProps = {
+  textInput: TextInputContext
+  attachments: AttachmentsContext
+  /** INTERNAL: Allows PromptInput to register its file textInput + "open" callback */
+  __registerFileInput: (
+    ref: RefObject<HTMLInputElement | null>,
+    open: () => void
+  ) => void
+}
+
+export const PromptInputController =
+  createContext<PromptInputControllerProps | null>(null)
+export const ProviderAttachmentsContext =
+  createContext<AttachmentsContext | null>(null)
+
+// Optional variants (do NOT throw). Useful for dual-mode components.
+export const useOptionalPromptInputController = () =>
+  useContext(PromptInputController)
+
+const useOptionalProviderAttachments = () =>
+  useContext(ProviderAttachmentsContext)
+
+// ============================================================================
+// Component Context & Hooks
+// ============================================================================
+
+export const LocalAttachmentsContext = createContext<AttachmentsContext | null>(
+  null
+)
+
+export const usePromptInputAttachments = () => {
+  // Dual-mode: prefer provider if present, otherwise use local
+  const provider = useOptionalProviderAttachments()
+  const local = useContext(LocalAttachmentsContext)
+  const context = provider ?? local
+  if (!context) {
+    throw new Error(
+      'usePromptInputAttachments must be used within a PromptInput or PromptInputProvider'
+    )
+  }
+  return context
+}

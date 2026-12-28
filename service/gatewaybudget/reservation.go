@@ -12,6 +12,7 @@ import (
 
 type Limits struct {
 	Round, Session int
+	Rolling        *Windows `json:",omitempty"`
 }
 
 type Scope struct {
@@ -25,7 +26,8 @@ var (
 	ErrUnavailable = errors.New("gateway budget unavailable")
 )
 
-// Both keys share a Redis cluster slot. The session total has no time-based
+// The round and session keys share a slot. Rolling scopes require the standalone
+// primary Redis shared by all regions. The session total has no time-based
 // reset. Only completed rounds age out of the request replay index. An owner
 // distinguishes a transport retry from a second worker trying to debit the
 // wallet for the same request.
@@ -51,7 +53,7 @@ end
 if action == 'verify' then
   if not state[4] or prior < amount or total < prior then return -2 end
   if state[5] and tonumber(redis.call('GET', KEYS[2]) or -1) < total then return -2 end
-  return prior
+  amount = prior
 elseif action == 'finish' then
   if not state[4] or amount > prior then return -2 end
   live = live - 1
@@ -64,8 +66,10 @@ local session = tonumber(redis.call('GET', KEYS[2]) or 0)
 local sessionDelta = delta
 if not state[5] then sessionDelta = delta + total end
 if total < prior or (state[5] and session < total) then return -2 end
-if action ~= 'finish' and ((roundCap > 0 and total + delta > roundCap)
+if action ~= 'finish' and action ~= 'verify' and ((roundCap > 0 and total + delta > roundCap)
     or (sessionCap > 0 and session + sessionDelta > sessionCap)) then return -1 end
+` + rollingScript + `
+if action == 'verify' then return prior end
 if state[5] or sessionCap > 0 then
   redis.call('INCRBY', KEYS[2], sessionDelta)
   redis.call('HSET', KEYS[1], 'tracked', 1)
@@ -81,6 +85,10 @@ type Reservation struct {
 	client *redis.Client
 	scope  Scope
 	owner  string
+}
+
+func Resume(client *redis.Client, scope Scope, owner string) *Reservation {
+	return &Reservation{client: client, scope: scope, owner: owner}
 }
 
 func New(client *redis.Client, scope Scope) *Reservation {
@@ -107,6 +115,11 @@ func (l Limits) Intersect(other Limits) Limits {
 	}
 	if other.Session > 0 && (l.Session == 0 || other.Session < l.Session) {
 		l.Session = other.Session
+	}
+	if other.Rolling != nil {
+		for _, window := range *other.Rolling {
+			l = l.WithWindow(window)
+		}
 	}
 	return l
 }
@@ -159,7 +172,15 @@ func (r *Reservation) apply(parent context.Context, action string, amount int) (
 	}
 	base := "gateway:budget:v1:{" + slot + "}"
 	keys := []string{base + ":round:" + s.Round, base + ":spent"}
-	result, err := update.Run(ctx, r.client, keys, s.Request, r.owner, action, amount, s.Limits.Round, s.Limits.Session).Int()
+	args := []any{s.Request, r.owner, action, amount, s.Limits.Round, s.Limits.Session}
+	if s.Limits.Rolling != nil {
+		for _, window := range *s.Limits.Rolling {
+			name := window.key()
+			keys = append(keys, name, name+":events")
+			args = append(args, window.Seconds, window.Quota)
+		}
+	}
+	result, err := update.Run(ctx, r.client, keys, args...).Int()
 	if err != nil {
 		return 0, ErrUnavailable
 	}
@@ -169,6 +190,9 @@ func (r *Reservation) apply(parent context.Context, action string, amount int) (
 	case -2:
 		return 0, ErrConflict
 	default:
+		if result < 0 {
+			return 0, ErrUnavailable
+		}
 		return result, nil
 	}
 }

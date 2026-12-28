@@ -12,6 +12,7 @@ import (
 	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/pkg/billingexpr"
 	appmetrics "github.com/186526/new-api/pkg/metrics"
+	"github.com/186526/new-api/pkg/telemetry"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relaykit/dto"
@@ -464,6 +465,10 @@ func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *
 	}
 
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
+	if waiveEmptyModelCharge(ctx, relayInfo) {
+		summary.Quota = composeTieredTextQuota(relayInfo, summary, 0, nil)
+		return textCharge{summary: summary, originUsage: originUsage, billingUsage: billingUsage}
+	}
 
 	var tieredResult *billingexpr.TieredResult
 	var tieredTokens billingexpr.TokenParams
@@ -525,6 +530,8 @@ func reportsCacheUsageFields(usage *dto.Usage) bool {
 func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge textCharge, extraContent []*common.Message, search *ServerSearchQuota) {
 	relayInfo.SessionTokens = sessionTextTokens(relayInfo, charge)
 	summary := charge.summary
+	telemetry.Usage(ctx, summary.PromptTokens, summary.CompletionTokens)
+	defer telemetry.Step(ctx, "billing.settle")()
 	if search != nil {
 		for _, tool := range search.tools {
 			summary.Quota = addSearchQuota(relayInfo, summary.Quota, tool.Quota)
@@ -537,6 +544,7 @@ func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge t
 	}
 	summary.Quota = authorized
 	budgeted := false
+	settled := true
 	if session, ok := relayInfo.Billing.(*BillingSession); ok && session.budget != nil {
 		budgeted = true
 		if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
@@ -544,6 +552,7 @@ func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge t
 			if !session.settled {
 				return
 			}
+			settled = false
 		}
 	}
 	originUsage, billingUsage := charge.originUsage, charge.billingUsage
@@ -585,8 +594,20 @@ func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge t
 
 	if !budgeted {
 		if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
+			settled = false
 			logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
 		}
+	}
+
+	if settled {
+		recordTrafficQuota(ctx, relayInfo, summary.Quota)
+	}
+	if settled && (search == nil || len(search.rounds) <= 1) && !common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
+		recordPromptCache(ctx, relayInfo, charge)
+	}
+
+	if settled && search == nil && len(summary.ToolSurchargeItems) == 0 {
+		ctx.Set("exact_settled_quota", summary.Quota)
 	}
 
 	logModel := summary.ModelName

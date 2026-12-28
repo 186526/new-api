@@ -15,6 +15,7 @@ import (
 	"github.com/186526/new-api/logger"
 	appmetrics "github.com/186526/new-api/pkg/metrics"
 	kitdto "github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/186526/new-api/setting/ratio_setting"
 )
 
@@ -175,7 +176,11 @@ func (weighting ChannelWeighting) Choose(group, model string, retry int, filters
 		return nil, err
 	}
 	// The health snapshot may need a Redis round trip; never hold channelSyncLock across it.
-	return routes[weighting.draw(routes, true)].Channel, nil
+	selected := weighting.draw(routes, true)
+	if selected < 0 {
+		return nil, nil
+	}
+	return routes[selected].Channel, nil
 }
 
 // ChannelBaseWeight keeps the database path's historical +10 and gives equal
@@ -191,7 +196,7 @@ func ChannelBaseWeight(weight uint, memory, allZero bool) float64 {
 }
 
 func (weighting ChannelWeighting) draw(routes []ChannelRouteAbility, memory bool) int {
-	if len(routes) == 1 {
+	if len(routes) == 1 && (weighting == nil || !gatewaypolicy.Get().HealthEWMA) {
 		return 0
 	}
 	channels := make([]*Channel, len(routes))
@@ -209,12 +214,15 @@ func (weighting ChannelWeighting) draw(routes []ChannelRouteAbility, memory bool
 	for index, route := range routes {
 		weight := ChannelBaseWeight(route.Weight, memory, allZero)
 		if route.Channel != nil {
-			if factor := factors[route.Channel.Id]; factor > 0 {
+			if factor, exists := factors[route.Channel.Id]; exists && factor >= 0 {
 				weight *= factor
 			}
 		}
 		weights[index] = weight
 		total += weight
+	}
+	if total <= 0 {
+		return -1
 	}
 	draw := rand.Float64() * total
 	for index, weight := range weights {

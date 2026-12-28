@@ -54,7 +54,7 @@ func newRuntimeAt(ctx context.Context, source string, config Config, level Scope
 	if err != nil {
 		return nil, err
 	}
-	factory, err := bundle.factory()
+	factory, err := bundle.factory(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +145,8 @@ func RunRequestScope(ctx context.Context, scope Scope, input RequestHookInput) (
 
 // RunResponseScope executes a response Hook at scope.
 func RunResponseScope(ctx context.Context, scope Scope, input ResponseHookInput) (ResponseHookResult, bool) {
+	ctx, cancel := context.WithTimeout(ctx, ScopeTimeout(scope))
+	defer cancel()
 	if scope.IsUser() {
 		input.ScopeLevel = ScopeUser
 	}
@@ -340,11 +342,9 @@ func (r *UserRegistry) Install(ctx context.Context, id int, name string, source 
 	if len(source) > UserScriptSourceLimit {
 		return fmt.Errorf("hookjs user script exceeds %d bytes", UserScriptSourceLimit)
 	}
-	r.mu.Lock()
-	if _, exists := r.entries[id]; !exists && len(r.entries) >= r.limit {
-		r.evictLocked()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	r.mu.Unlock()
 	runtime, err := newScriptRuntimeForScope(ctx, source, fmt.Sprintf("user:%d", id), HookField{Key: fmt.Sprintf("%d", id), Mode: ModeRequest}, ScopeUser, false)
 	if err != nil {
 		return err
@@ -355,7 +355,15 @@ func (r *UserRegistry) Install(ctx context.Context, id int, name string, source 
 		runtime.factory = utilities.withUtilities(false)
 	}
 	r.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
+		_ = runtime.Close(ctx)
+		return err
+	}
 	previous := r.entries[id]
+	if previous == nil && len(r.entries) >= r.limit {
+		previous = r.evictLocked()
+	}
 	r.entries[id] = &userEntry{runtime: runtime, sourcesKey: source, lastUsed: time.Now()}
 	r.order = moveToEnd(r.order, id)
 	r.mu.Unlock()
@@ -437,8 +445,8 @@ func (r *UserRegistry) Run(ctx context.Context, id int, call func(runtime *Runti
 	return call(runtime)
 }
 
-// evictLocked closes the least recently used entry. The caller holds r.mu.
-func (r *UserRegistry) evictLocked() {
+// The caller closes the evicted runtime after releasing r.mu.
+func (r *UserRegistry) evictLocked() *userEntry {
 	var victim int
 	var oldest time.Time
 	for _, id := range r.order {
@@ -451,18 +459,12 @@ func (r *UserRegistry) evictLocked() {
 		}
 	}
 	if victim == 0 {
-		return
+		return nil
 	}
 	entry := r.entries[victim]
 	delete(r.entries, victim)
 	r.order = removeID(r.order, victim)
-	if entry != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), scriptLoadTimeout)
-			defer cancel()
-			_ = entry.runtime.Close(ctx)
-		}()
-	}
+	return entry
 }
 
 // CloseAll drops every entry, which the user Hook sync calls when the

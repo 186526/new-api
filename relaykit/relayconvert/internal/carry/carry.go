@@ -144,7 +144,7 @@ func (k *Keyring) Seal(envelope Envelope) (string, error) {
 // carrier, does not decrypt with this key, or states another version, so a
 // caller can fall back to the native field instead of failing a request.
 func (k *Keyring) Open(value string) (Envelope, bool) {
-	if !IsCarrier(value) {
+	if !IsCarrier(value) || len(value)-len(Prefix) > base64.RawURLEncoding.EncodedLen(MaxCarrierBytes) {
 		return Envelope{}, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(value[len(Prefix):])

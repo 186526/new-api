@@ -24,7 +24,6 @@ import {
   createContext,
   type ReactNode,
   useContext,
-  useEffect,
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -35,17 +34,10 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { Input } from '@/components/ui/input'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
-export type WebPreviewContextValue = {
+type WebPreviewContextValue = {
   url: string
   setUrl: (url: string) => void
   consoleOpen: boolean
@@ -101,97 +93,6 @@ export const WebPreview = ({
         {children}
       </div>
     </WebPreviewContext.Provider>
-  )
-}
-
-export type WebPreviewNavigationProps = ComponentProps<'div'>
-
-export const WebPreviewNavigation = ({
-  className,
-  children,
-  ...props
-}: WebPreviewNavigationProps) => (
-  <div
-    className={cn('flex items-center gap-1 border-b p-2', className)}
-    {...props}
-  >
-    {children}
-  </div>
-)
-
-export type WebPreviewNavigationButtonProps = ComponentProps<typeof Button> & {
-  tooltip?: string
-}
-
-export const WebPreviewNavigationButton = ({
-  onClick,
-  disabled,
-  tooltip,
-  children,
-  ...props
-}: WebPreviewNavigationButtonProps) => (
-  <TooltipProvider>
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            className='hover:text-foreground h-8 w-8 p-0'
-            disabled={disabled}
-            onClick={onClick}
-            size='sm'
-            variant='ghost'
-            {...props}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipContent>
-        <p>{tooltip}</p>
-      </TooltipContent>
-    </Tooltip>
-  </TooltipProvider>
-)
-
-export type WebPreviewUrlProps = ComponentProps<typeof Input>
-
-export const WebPreviewUrl = ({
-  value,
-  onChange,
-  onKeyDown,
-  ...props
-}: WebPreviewUrlProps) => {
-  const { t } = useTranslation()
-  const { url, setUrl } = useWebPreview()
-  const [inputValue, setInputValue] = useState(url)
-
-  // Sync input value with context URL when it changes externally
-  useEffect(() => {
-    setInputValue(url)
-  }, [url])
-
-  const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setInputValue(event.target.value)
-    onChange?.(event)
-  }
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') {
-      const target = event.target as HTMLInputElement
-      setUrl(target.value)
-    }
-    onKeyDown?.(event)
-  }
-
-  return (
-    <Input
-      className='h-8 flex-1 text-sm'
-      onChange={onChange ?? handleChange}
-      onKeyDown={handleKeyDown}
-      placeholder={t('Enter URL...')}
-      value={value ?? inputValue}
-      {...props}
-    />
   )
 }
 

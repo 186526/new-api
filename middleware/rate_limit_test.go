@@ -200,6 +200,25 @@ func TestRedisFixedWindowRepairsCounterWithoutTTL(t *testing.T) {
 	assert.False(t, redisServer.Exists(key), "a recovered counter must not remain permanently rate-limited")
 }
 
+func requireRateLimitUnavailable(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	require.Equal(t, "1", response.Header().Get("Retry-After"))
+	require.JSONEq(t, `{"success":false,"message":"Please try again later.","message_key":"Please try again later."}`, response.Body.String())
+}
+
+func TestRedisRateLimitRejectsWhenCounterWriteFails(t *testing.T) {
+	server, _ := useRateLimitMiniRedis(t)
+	server.SetError("OOM command not allowed when used memory > maxmemory")
+	router := gin.New()
+	downstream := func(*gin.Context) { t.Fatal("request reached handler after counter failure") }
+	router.GET("/api/status", rateLimitFactory(1, 30, "GA"), downstream)
+	router.GET("/user", func(c *gin.Context) { c.Set("id", 7) }, userRateLimitFactory(1, 30, "USER"), downstream)
+	for _, path := range []string{"/api/status", "/user"} {
+		requireRateLimitUnavailable(t, performRateLimitRequest(router, path, "192.0.2.70:12345"))
+	}
+}
+
 func TestRedisFailurePolicies(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	_, redisClient := useRateLimitMiniRedis(t)
@@ -221,11 +240,9 @@ func TestRedisFailurePolicies(t *testing.T) {
 	})
 
 	ipResponse := performRateLimitRequest(router, "/ip", "192.0.2.60:12345")
-	assert.Equal(t, http.StatusInternalServerError, ipResponse.Code)
-	assert.Empty(t, ipResponse.Body.String())
+	requireRateLimitUnavailable(t, ipResponse)
 	userResponse := performRateLimitRequest(router, "/user", "192.0.2.61:12345")
-	assert.Equal(t, http.StatusInternalServerError, userResponse.Code)
-	assert.Empty(t, userResponse.Body.String())
+	requireRateLimitUnavailable(t, userResponse)
 	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/email", "192.0.2.62:12345").Code)
 }
 
@@ -252,8 +269,8 @@ func TestRedisRateLimiterRequestContextErrors(t *testing.T) {
 	}{
 		{name: "IP limiter client canceled", path: "/ip", requestCtx: canceledContext, wantStatus: 499},
 		{name: "user limiter client canceled", path: "/user", requestCtx: canceledContext, wantStatus: 499},
-		{name: "IP limiter deadline exceeded", path: "/ip", requestCtx: expiredContext, wantStatus: http.StatusInternalServerError, wantLogged: true},
-		{name: "user limiter deadline exceeded", path: "/user", requestCtx: expiredContext, wantStatus: http.StatusInternalServerError, wantLogged: true},
+		{name: "IP limiter deadline exceeded", path: "/ip", requestCtx: expiredContext, wantStatus: http.StatusServiceUnavailable, wantLogged: true},
+		{name: "user limiter deadline exceeded", path: "/user", requestCtx: expiredContext, wantStatus: http.StatusServiceUnavailable, wantLogged: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -286,7 +303,11 @@ func TestRedisRateLimiterRequestContextErrors(t *testing.T) {
 			restoreErrorWriter()
 
 			assert.Equal(t, tt.wantStatus, recorder.Code)
-			assert.Empty(t, recorder.Body.String())
+			if tt.wantStatus == http.StatusServiceUnavailable {
+				requireRateLimitUnavailable(t, recorder)
+			} else {
+				assert.Empty(t, recorder.Body.String())
+			}
 			assert.False(t, downstreamCalled)
 			assert.Equal(t, tt.wantLogged, strings.Contains(logs.String(), "rate limit check failed"), logs.String())
 		})

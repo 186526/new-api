@@ -69,23 +69,31 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
   const id = useId()
   const formContext = useFormContext<ChannelFormValues>()
   const form = props.form ?? formContext
-  const [passthrough, headerOverride, autoBan, modelCheck, websocket] =
-    useWatch({
-      control: form.control,
-      name: [
-        'pass_through_body_enabled',
-        'header_override',
-        'auto_ban',
-        'upstream_model_update_check_enabled',
-        'responses_websocket_enabled',
-      ],
-    })
+  const [
+    passthrough,
+    headerOverride,
+    autoBan,
+    modelCheck,
+    websocket,
+    waiveEmptyFailure,
+  ] = useWatch({
+    control: form.control,
+    name: [
+      'pass_through_body_enabled',
+      'header_override',
+      'auto_ban',
+      'upstream_model_update_check_enabled',
+      'responses_websocket_enabled',
+      'no_charge_empty_failure',
+    ],
+  })
   const sensitiveDisabled = props.sensitiveLocked || props.disabled
   const setOption = (
     name:
       | 'pass_through_body_enabled'
       | 'upstream_model_update_check_enabled'
-      | 'responses_websocket_enabled',
+      | 'responses_websocket_enabled'
+      | 'no_charge_empty_failure',
     value: boolean
   ) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
   // The header switch is a shortcut for the "*" rule in Request Header
@@ -138,6 +146,14 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
         })
       },
       disabled: sensitiveDisabled || headerPassthroughState === 'invalid',
+    })
+    options.push({
+      key: 'waive-empty-failure',
+      label: t('Waive model fees for failed streams with no output'),
+      description: t('Tool charges still apply'),
+      checked: waiveEmptyFailure === true,
+      onCheckedChange: (value) => setOption('no_charge_empty_failure', value),
+      disabled: sensitiveDisabled,
     })
   }
   options.push({

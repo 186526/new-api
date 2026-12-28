@@ -52,7 +52,7 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderUsers(initialEntry = '/users/') {
+async function renderUsers(initialEntry = '/users/', status = 1) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default', 'premium'] } }
@@ -67,7 +67,7 @@ async function renderUsers(initialEntry = '/users/') {
               username: 'premium-user',
               display_name: '',
               role: 1,
-              status: 1,
+              status,
               quota: 0,
               used_quota: 0,
               request_count: 0,
@@ -151,4 +151,74 @@ it('restores the user group filter from the page URL on load', async () => {
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+})
+
+it.each([
+  [3, 'Pending activation'],
+  [4, 'Pending approval'],
+] as const)(
+  'shows status %i without direct account actions',
+  async (status, label) => {
+    const { get } = await renderUsers(
+      `/users/?status=${encodeURIComponent(JSON.stringify([String(status)]))}`,
+      status
+    )
+    expect(get).toHaveBeenCalledWith(
+      `/api/user/search?keyword=&group=&status=${status}&p=1&page_size=20`
+    )
+    expect(screen.getByRole('row', { name: /premium-user/ })).toHaveTextContent(
+      label
+    )
+    const rowCheckbox = screen.getByRole('checkbox', { name: 'Select row' })
+    expect(rowCheckbox).toHaveAttribute('aria-disabled', 'true')
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: 'Select all' }))
+    expect(rowCheckbox).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open menu' })).toBeNull()
+  }
+)
+
+it('combines template, batch and claim filters and resets to all users', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers(
+    '/users/?template_id=15&batch_id=7&claim_status=pending'
+  )
+  expect(get).toHaveBeenCalledWith(
+    '/api/user/search?keyword=&group=&template_id=15&batch_id=7&claim_status=pending&p=1&page_size=20'
+  )
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
+  expect(screen.getByLabelText('Template ID')).toHaveValue('15')
+  const batch = screen.getByLabelText('Batch ID')
+  expect(batch).toHaveValue('7')
+  await user.clear(batch)
+  await user.type(batch, '42')
+  await user.selectOptions(screen.getByLabelText('Claim status'), 'claimed')
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/user/search?keyword=&group=&template_id=15&batch_id=42&claim_status=claimed&p=1&page_size=20'
+    )
+  )
+  expect(router.state.location.search).toMatchObject({
+    template_id: 15,
+    batch_id: 42,
+    claim_status: 'claimed',
+  })
+  await user.click(screen.getByRole('button', { name: 'Reset' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith('/api/user/', {
+      params: { p: 1, page_size: 20 },
+    })
+  )
+  expect(batch).toHaveValue('')
+})
+
+it('discards invalid invitation filters restored from the URL', async () => {
+  const { get } = await renderUsers(
+    '/users/?template_id=-1&batch_id=0&claim_status=invalid'
+  )
+  expect(get).toHaveBeenCalledWith('/api/user/', {
+    params: { p: 1, page_size: 20 },
+  })
 })

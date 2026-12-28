@@ -269,32 +269,12 @@ func GetTokenStatus(c *gin.Context) {
 }
 
 func GetTokenUsage(c *gin.Context) {
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"message": "No Authorization header",
-		})
+	value, _ := c.Get("usage_token")
+	token, ok := value.(*model.Token)
+	if !ok {
+		common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
 		return
 	}
-
-	parts := strings.Split(authHeader, " ")
-	if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"message": "Invalid Bearer token",
-		})
-		return
-	}
-	tokenKey := parts[1]
-
-	token, err := model.GetTokenByKey(strings.TrimPrefix(tokenKey, "sk-"), false)
-	if err != nil {
-		common.SysError(common.LogText("failed to get token by key: %s", err.Error()))
-		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
-		return
-	}
-
 	expiredAt := token.ExpiredTime
 	if expiredAt == -1 {
 		expiredAt = 0
@@ -413,6 +393,10 @@ func AddToken(c *gin.Context) {
 	}
 	if request.HookUserScriptEnabled != nil {
 		cleanToken.HookUserScriptEnabled = *request.HookUserScriptEnabled
+	}
+	if err := requireNewUserHookBinding(c, c.GetInt("id"), &cleanToken); err != nil {
+		rejectUserHookBinding(c, err)
+		return
 	}
 	if _, err := applyTokenRedaction(&cleanToken, request.tokenRedactionInput); err != nil {
 		rejectTokenRedaction(c, err)
@@ -601,8 +585,9 @@ func UpdateToken(c *gin.Context) {
 		}
 	}
 	policySubmitted := statusOnly == "" && request.submitted()
-	if statusOnly == "" && cleanToken.HookUserScriptId != previous.HookUserScriptId {
-		if !requireGatewayHook(c, userId, cleanToken) {
+	if statusOnly == "" {
+		if err := requireUpdatedUserHookBinding(c, userId, request, cleanToken, &previous); err != nil {
+			rejectUserHookBinding(c, err)
 			return
 		}
 	}
@@ -678,18 +663,65 @@ type TokenBatch struct {
 	Ids []int `json:"ids"`
 }
 
-// requireGatewayHook checks a token's gateway binding belongs to the caller and
-// names a gateway script. A cleared binding (0) always passes.
-func requireGatewayHook(c *gin.Context, userId int, token *model.Token) bool {
+var (
+	// errUserHookUnavailable keeps existing bindings intact while making them
+	// inactive, so an administrator can re-enable them without rebinding keys.
+	errUserHookUnavailable = errors.New("Hook scripts are not available for your account")
+	errGatewayHookInvalid  = errors.New("the selected Hook script is not available")
+)
+
+// requireNewUserHookBinding admits a binding on a new key only while the
+// administrator enabled user Hook for the caller's group.
+func requireNewUserHookBinding(c *gin.Context, userId int, token *model.Token) error {
 	if token.HookUserScriptId <= 0 {
-		return true
+		return nil
 	}
+	if !userHookAvailable(userHookGroup(c)) {
+		return errUserHookUnavailable
+	}
+	return validateGatewayHook(userId, token)
+}
+
+// requireUpdatedUserHookBinding lets a key keep or disable its existing
+// binding while user Hook is off. Enabling it or naming another script
+// requires the administrator's switch.
+func requireUpdatedUserHookBinding(c *gin.Context, userId int, request tokenRequest, token *model.Token, previous *model.Token) error {
+	if token.HookUserScriptId <= 0 {
+		return nil
+	}
+	sameScript := token.HookUserScriptId == previous.HookUserScriptId
+	if sameScript && !token.HookUserScriptEnabled {
+		return nil
+	}
+	if request.HookUserScriptId == nil && request.HookUserScriptEnabled == nil {
+		return nil
+	}
+	if !userHookAvailable(userHookGroup(c)) {
+		return errUserHookUnavailable
+	}
+	if sameScript && token.HookUserScriptEnabled == previous.HookUserScriptEnabled {
+		return nil
+	}
+	return validateGatewayHook(userId, token)
+}
+
+func validateGatewayHook(userId int, token *model.Token) error {
 	hook, err := model.GetUserHook(userId, token.HookUserScriptId)
 	if err != nil || hook.Mode != model.UserHookModeGateway {
-		common.ApiErrorT(c, "The selected Hook script is not available. Choose one of your gateway scripts.")
-		return false
+		return errGatewayHookInvalid
 	}
-	return true
+	return nil
+}
+
+func rejectUserHookBinding(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errUserHookUnavailable):
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage(err.Error()))
+	case errors.Is(err, errGatewayHookInvalid):
+		common.ApiErrorT(c, "The selected Hook script is not available. Choose one of your gateway scripts.")
+	default:
+		common.ApiError(c, err)
+	}
 }
 
 func DeleteTokenBatch(c *gin.Context) {

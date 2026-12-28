@@ -97,14 +97,18 @@ export function MarketplaceCapabilities(props: MarketplaceCapabilitiesProps) {
     [props.source]
   )
   const fields = resolvePluginMetaPreview(props.plugin, props.version, parsed)
+  const pluginType =
+    props.version?.kind && props.version.kind !== 'task'
+      ? props.version.kind
+      : t('Task Plugin')
   let channels = t('Information unavailable')
-  if (fields.channelTypes.state === 'missing') channels = t('Task Plugin')
+  if (fields.channelTypes.state === 'missing') channels = pluginType
   if (fields.channelTypes.state === 'value') {
     channels = fields.channelTypes.value.length
       ? fields.channelTypes.value
           .map((type) => `${t(getChannelTypeLabel(type))} (#${type})`)
           .join(', ')
-      : t('Task Plugin')
+      : pluginType
   }
   let hosts = t('Information unavailable')
   if (fields.allowedHosts.state === 'missing') {

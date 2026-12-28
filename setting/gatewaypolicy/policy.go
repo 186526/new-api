@@ -13,20 +13,41 @@ import (
 
 const OptionKey = "gateway_policy.rules"
 
+type TrafficExperiment struct {
+	Version   string `json:"version"`
+	Mode      string `json:"mode"`
+	Model     string `json:"model"`
+	ChannelID int    `json:"channel_id"`
+	Percent   int    `json:"percent"`
+	UserID    int    `json:"user_id,omitempty"`
+	TokenID   int    `json:"token_id,omitempty"`
+	Group     string `json:"group,omitempty"`
+}
+
+type ExactCachePolicy struct {
+	Version string   `json:"version"`
+	Models  []string `json:"models"`
+}
+
 type Policy struct {
-	Enabled       bool    `json:"enabled"`
-	PublicFetch   bool    `json:"public_fetch"`
-	SummaryModel  string  `json:"summary_model"`
-	SummaryGroup  string  `json:"summary_group"`
-	Health        bool    `json:"health"`
-	CacheDiff     bool    `json:"cache_diff"`
-	Replay        bool    `json:"replay"`
-	SamplePercent int     `json:"sample_percent"`
-	ShadowQuota   int     `json:"shadow_quota"`
-	IntentModel   string  `json:"intent_model"`
-	IntentGroup   string  `json:"intent_group"`
-	Routes        []Route `json:"routes"`
-	Limits        []Limit `json:"limits"`
+	Experiments   []TrafficExperiment `json:"experiments,omitempty"`
+	ExactCache    *ExactCachePolicy   `json:"exact_cache,omitempty"`
+	Enabled       bool                `json:"enabled"`
+	PublicFetch   bool                `json:"public_fetch"`
+	SummaryModel  string              `json:"summary_model"`
+	SummaryGroup  string              `json:"summary_group"`
+	Health        bool                `json:"health"`
+	HealthEWMA    bool                `json:"health_ewma,omitempty"`
+	CacheDiff     bool                `json:"cache_diff"`
+	Replay        bool                `json:"replay"`
+	ReplayCapture *bool               `json:"replay_capture,omitempty"`
+	SamplePercent int                 `json:"sample_percent"`
+	ShadowQuota   int                 `json:"shadow_quota"`
+	IntentModel   string              `json:"intent_model"`
+	IntentGroup   string              `json:"intent_group"`
+	Routes        []Route             `json:"routes"`
+	Limits        []Limit             `json:"limits"`
+	Rolling       []RollingLimit      `json:"rolling,omitempty"`
 }
 type Route struct {
 	Name      string   `json:"name"`
@@ -43,11 +64,51 @@ type Member struct {
 	Vision  bool   `json:"vision,omitempty"`
 	Cheap   bool   `json:"cheap,omitempty"`
 }
+type RollingLimit struct {
+	Group   string `json:"group,omitempty"`
+	TokenID int    `json:"token_id,omitempty"`
+	UserID  int    `json:"user_id,omitempty"`
+	Window  string `json:"window"`
+	Quota   int    `json:"quota"`
+}
+
+func (rule RollingLimit) Seconds() int {
+	switch rule.Window {
+	case "1h":
+		return 3600
+	case "24h":
+		return 86400
+	case "7d":
+		return 7 * 86400
+	case "30d":
+		return 30 * 86400
+	}
+	return 0
+}
+
+func (rule RollingLimit) valid() bool {
+	dimensions := 0
+	if rule.UserID > 0 {
+		dimensions++
+	}
+	if rule.TokenID > 0 {
+		dimensions++
+	}
+	if rule.Group != "" {
+		dimensions++
+	}
+	return dimensions == 1 && rule.TokenID >= 0 && rule.UserID >= 0 && strings.TrimSpace(rule.Group) == rule.Group && rule.Seconds() > 0 && rule.Quota > 0 && rule.Quota <= common.MaxQuota
+}
+
 type Limit struct {
 	Group   string `json:"group,omitempty"`
 	TokenID int    `json:"token_id,omitempty"`
 	Round   int    `json:"round,omitempty"`
 	Session int    `json:"session,omitempty"`
+}
+
+func (policy Policy) CaptureEnabled() bool {
+	return policy.Enabled && policy.Replay && (policy.ReplayCapture == nil || *policy.ReplayCapture)
 }
 
 func Defaults() Policy {
@@ -67,6 +128,12 @@ func Parse(raw string) (Policy, error) {
 	if !strings.HasPrefix(strings.TrimSpace(raw), "{") || decoder.Decode(&policy) != nil || decoder.Decode(new(any)) != io.EOF {
 		return Policy{}, fmt.Errorf("invalid gateway policy document")
 	}
+	if policy.ReplayCapture == nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &fields); err != nil || fields["replay_capture"] != nil {
+			return Policy{}, fmt.Errorf("invalid replay_capture")
+		}
+	}
 	if policy.SamplePercent < 0 || policy.SamplePercent > 100 || policy.ShadowQuota < 0 || policy.ShadowQuota > 1<<31-1 {
 		return Policy{}, fmt.Errorf("invalid sampling rate or shadow quota")
 	}
@@ -76,6 +143,34 @@ func Parse(raw string) (Policy, error) {
 	for _, limit := range policy.Limits {
 		if limit.TokenID < 0 || limit.Round < 0 || limit.Session < 0 || limit.Round > 1<<31-1 || limit.Session > 1<<31-1 || limit.Round+limit.Session == 0 {
 			return Policy{}, fmt.Errorf("invalid gateway quota limit")
+		}
+	}
+	for _, rule := range policy.Rolling {
+		if !rule.valid() {
+			return Policy{}, fmt.Errorf("invalid rolling budget")
+		}
+	}
+	if len(policy.Experiments) > 128 {
+		return Policy{}, fmt.Errorf("too many traffic experiments")
+	}
+	versions := map[string]bool{}
+	for _, experiment := range policy.Experiments {
+		if experiment.Version == "" || versions[experiment.Version] || len(experiment.Version) > 64 ||
+			experiment.Mode != "canary" && experiment.Mode != "mirror" ||
+			strings.TrimSpace(experiment.Model) == "" || experiment.ChannelID <= 0 ||
+			experiment.Percent < 0 || experiment.Percent > 100 || experiment.UserID < 0 || experiment.TokenID < 0 {
+			return Policy{}, fmt.Errorf("invalid traffic experiment")
+		}
+		versions[experiment.Version] = true
+	}
+	if cache := policy.ExactCache; cache != nil {
+		if cache.Version == "" || len(cache.Version) > 64 || len(cache.Models) == 0 {
+			return Policy{}, fmt.Errorf("invalid exact cache policy")
+		}
+		for _, name := range cache.Models {
+			if strings.TrimSpace(name) == "" {
+				return Policy{}, fmt.Errorf("invalid exact cache model")
+			}
 		}
 	}
 	return policy, validateRoutes(policy)

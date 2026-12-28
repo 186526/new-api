@@ -99,6 +99,8 @@ func TestPlaygroundRequiresTheDashboardSession(t *testing.T) {
 
 	engine := newPlaygroundEngine(t)
 	for _, path := range []string{
+		"/pg/dubias/challenges",
+		"/pg/dubias/analyze",
 		"/pg/chat/completions",
 		"/pg/responses",
 		"/pg/messages",

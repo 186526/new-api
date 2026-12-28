@@ -108,6 +108,9 @@ function HealthRows(props: { rows: Health[] }) {
   const number = (value: number) => formatNumber(value, locale)
   const reasons: Record<string, string> = {
     failure_rate: t('Failure rate'),
+    ewma: t('Weighted latency and failures'),
+    paused: t('Routing paused'),
+    probe: t('Recovery probe'),
     slow_output: t('Slow output'),
     quota_reset: t('Quota reset'),
   }

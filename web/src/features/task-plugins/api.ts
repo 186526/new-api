@@ -104,29 +104,85 @@ export async function uploadTaskPlugin(
   return requireSuccess(response.data)
 }
 
-/**
- * Installs a plugin fetched from a marketplace source. `sourceSha256` lets the
- * server re-verify the bytes it received against the index hash, and `force` is
- * deliberately never sent: a routing conflict must reject so the administrator
- * resolves it on the task plugins page instead of being silently overridden.
- */
+export type PluginRelease = {
+  id: number
+  key: string
+  kind: 'provider' | 'request'
+  version: string
+  sha256: string
+}
+
+export type PluginBinding = {
+  id: number
+  name: string
+  release_id: number
+  channel_id: number
+  model: string
+  enabled: boolean
+}
+
+export type BindingInput = Omit<PluginBinding, 'id'> & {
+  id?: number
+  config?: Record<string, unknown>
+}
+
+type Catalog = {
+  releases: PluginRelease[]
+  bindings: PluginBinding[]
+  revision: string
+  nodes?: { node_name: string; revision: string; last_seen_at: number }[]
+}
+
+const extensionsPath = '/api/plugin/task/extensions'
+const extensionConfig = { ...mutationConfig, timeout: 30000 }
+export async function getExtensionCatalog(
+  signal: AbortSignal
+): Promise<Catalog> {
+  const response = await api.get<ApiResponse<Catalog>>(
+    `${extensionsPath}/catalog`,
+    { timeout: 30000, signal }
+  )
+  return requireSuccess(response.data)
+}
+
+export async function bindExtension(
+  input: BindingInput
+): Promise<PluginBinding> {
+  const response = await api.post<ApiResponse<PluginBinding>>(
+    `${extensionsPath}/bind`,
+    { ...input, confirmed: true },
+    extensionConfig
+  )
+  return requireSuccess(response.data)
+}
+
+export async function testExtensionSample(input: {
+  release_id: number
+  stage: string
+  config: Record<string, unknown>
+  body: Record<string, unknown>
+}): Promise<unknown> {
+  const response = await api.post<ApiResponse<unknown>>(
+    `${extensionsPath}/test`,
+    input,
+    extensionConfig
+  )
+  return requireSuccess(response.data)
+}
+
 export async function installMarketplacePlugin(request: {
   source: string
-  sourceSha256?: string
-  remark: string
+  sourceSha256: string
+  key: string
+  version: string
+  kind: string
   icon?: string
+  remark?: string
+  confirmed: true
 }) {
-  const response = await api.post<ApiResponse<TaskPluginDetail>>(
-    '/api/plugin/task',
-    {
-      source: request.source,
-      sourceSha256: request.sourceSha256,
-      enabled: true,
-      remark: request.remark,
-      icon: request.icon || undefined,
-    },
-    mutationConfig
-  )
+  const response = await api.post<
+    ApiResponse<{ key: string; version: string; kind: string }>
+  >(`${extensionsPath}/install`, request, extensionConfig)
   return requireSuccess(response.data)
 }
 

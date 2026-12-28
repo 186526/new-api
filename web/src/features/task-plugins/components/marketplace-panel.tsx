@@ -75,12 +75,15 @@ export function MarketplacePanel() {
     enabled: Boolean(selectedSource),
     retry: false,
     meta: { errorToast: false },
-    queryFn: async (): Promise<MarketplaceIndex> => {
+    queryFn: async ({ signal }): Promise<MarketplaceIndex> => {
       if (!selectedSource) throw new Error('marketplace source is not selected')
       // Revalidate so the hashes checked at install time are the host's
       // current ones rather than a copy cached before a republish.
       const response = await fetch(selectedSource.index_url, {
         cache: 'no-cache',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
       })
       if (!response.ok) {
         throw new Error(
@@ -98,9 +101,7 @@ export function MarketplacePanel() {
       <div className='h-full space-y-4 overflow-y-auto'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <p className='text-muted-foreground text-sm'>
-            {t(
-              'Plugin indexes are fetched by your browser. Installing runs the same review and admission pipeline as a manual upload.'
-            )}
+            {t('New versions stay disabled until activated.')}
           </p>
           <div className='flex shrink-0 gap-2'>
             <Button
@@ -252,7 +253,7 @@ function MarketplaceSourceSection(props: MarketplaceSourceSectionProps) {
 
       {props.index && props.index.plugins.length === 0 && (
         <p className='text-muted-foreground text-sm'>
-          {t('This source lists no installable task plugins.')}
+          {t('No plugins available')}
         </p>
       )}
 

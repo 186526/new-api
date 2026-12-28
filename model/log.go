@@ -317,10 +317,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
-	err := createLog(log)
-	if err != nil {
-		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
-	}
+	persistObservedLog(c, log, other)
 }
 
 type RecordConsumeLogParams struct {
@@ -411,10 +408,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
-	err := createLog(log)
-	if err != nil {
-		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
-	}
+	persistObservedLog(c, log, other)
 	if common.DataExportEnabled {
 		var cacheReadTokens, cacheCreationTokens int
 		if other != nil {

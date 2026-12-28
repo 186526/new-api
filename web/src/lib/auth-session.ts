@@ -37,7 +37,7 @@ export type RefreshOutcome =
   | { kind: 'transient_error'; error: unknown }
   | { kind: 'out_of_sync'; code?: string }
 
-export interface AuthRefreshHTTPResponse {
+interface AuthRefreshHTTPResponse {
   status: number
   data?: unknown
   error?: unknown
@@ -54,14 +54,14 @@ export interface AuthRefreshRuntime {
   isCurrent?: () => boolean
 }
 
-export interface AuthTokenRotation {
+interface AuthTokenRotation {
   access_token: string
   token_type: string
   access_expires_at: number
   session: LoginSession
 }
 
-export class AuthRotationError extends Error {
+class AuthRotationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'AuthRotationError'
@@ -161,7 +161,7 @@ const sessionChangeListeners = new Set<(sid: string | null) => void>()
  * `synchronizeTabs = false` marks a credential rotation for the same session;
  * it is not a session change, so listeners do not run.
  */
-export function subscribeAuthSessionChange(
+function subscribeAuthSessionChange(
   listener: (sid: string | null) => void
 ): () => void {
   sessionChangeListeners.add(listener)
@@ -549,7 +549,7 @@ export async function bootstrapAuthentication(): Promise<RefreshOutcome> {
   return resolveAuthentication()
 }
 
-export function getCommonHeaders(): Record<string, string> {
+function getCommonHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }

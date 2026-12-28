@@ -27,6 +27,8 @@ type TaskAdaptor struct {
 	// multipartContentType carries the boundary of the multipart body that
 	// BuildRequestBody encoded, so BuildRequestHeader forwards it upstream.
 	multipartContentType string
+	// A native stream can stop after output but before reporting complete usage.
+	keepReservation bool
 }
 
 func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }

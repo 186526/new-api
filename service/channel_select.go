@@ -275,7 +275,7 @@ func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []strin
 					if _, duplicate := seen[channelType]; duplicate {
 						continue
 					}
-					if plugin, indexed := pinned.Generation.GetByChannelType(channelType); indexed && plugin == candidate.Plugin {
+					if pinned.Generation.HasChannelPlugin(channelType, candidate.Plugin) {
 						seen[channelType] = struct{}{}
 						channelTypes = append(channelTypes, channelType)
 					}
@@ -293,10 +293,9 @@ func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []strin
 	}
 	channelTypes := make([]int, 0, len(pinned.Plugin.Meta.ChannelTypes))
 	for _, channelType := range pinned.Plugin.Meta.ChannelTypes {
-		if channelType == 0 || channelType == constant.ChannelTypeTaskPlugin {
-			continue
+		if pinned.Generation.HasChannelPlugin(channelType, pinned.Plugin) {
+			channelTypes = append(channelTypes, channelType)
 		}
-		channelTypes = append(channelTypes, channelType)
 	}
 	return channelTypes, []string{expected}
 }

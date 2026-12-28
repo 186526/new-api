@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/service"
 )
@@ -32,10 +31,6 @@ type cacheResponse struct {
 
 type requestPayload interface {
 	createRequest | map[string]string
-}
-
-type cacheDeleteResponse struct {
-	Name string `json:"name"`
 }
 
 // Create creates one explicit cachedContents resource and returns its record.
@@ -71,7 +66,7 @@ func Create(ctx context.Context, config Config, request dto.GeminiChatRequest) (
 		ChannelID:  config.ChannelID,
 	}
 	key := PrefixKeyWithInstruction(config.ChannelID, config.Model, request.SystemInstructions, request.Contents)
-	if err := writeResource(ctx, key, *resource, recordTTL); err != nil {
+	if err := updateResource(ctx, key, *resource, "create"); err != nil {
 		return nil, fmt.Errorf("store Gemini cache resource: %w", err)
 	}
 	return resource, nil
@@ -79,18 +74,18 @@ func Create(ctx context.Context, config Config, request dto.GeminiChatRequest) (
 
 // Delete removes a resource. A resource already gone at the provider is success.
 func Delete(ctx context.Context, config Config, name string) error {
-	answer, err := doJSON[createRequest](ctx, config, http.MethodDelete, resourcePath(name), nil)
-	if isNotFound(err) {
-		return deleteStoredResource(ctx, name)
-	}
-	if err != nil {
+	if err := deleteProvider(ctx, config, name); err != nil {
 		return err
 	}
-	var response cacheDeleteResponse
-	if len(answer) > 0 && json.Unmarshal(answer, &response) == nil && strings.TrimSpace(response.Name) != "" {
-		return deleteStoredResource(ctx, response.Name)
+	return deleteStoredResource(ctx, config.ChannelID, name)
+}
+
+func deleteProvider(ctx context.Context, config Config, name string) error {
+	_, err := doJSON[createRequest](ctx, config, http.MethodDelete, resourcePath(name), nil)
+	if isNotFound(err) {
+		return nil
 	}
-	return deleteStoredResource(ctx, name)
+	return err
 }
 
 // Renew sets the provider-side lifetime back to one hour.
@@ -98,26 +93,6 @@ func Renew(ctx context.Context, config Config, resource Resource) error {
 	payload := map[string]string{"ttl": cacheTTLString()}
 	_, err := doJSON(ctx, config, http.MethodPatch, resourcePath(resource.Name), &payload)
 	return err
-}
-
-func deleteStoredResource(ctx context.Context, name string) error {
-	if common.RDB == nil {
-		return nil
-	}
-	keys, err := cacheRecordKeys(ctx)
-	if err != nil {
-		return err
-	}
-	for _, key := range keys {
-		resource, readErr := readResource(ctx, key)
-		if readErr == nil && resource.Name == name {
-			if err := common.RDB.Del(ctx, key).Err(); err != nil {
-				return err
-			}
-			return nil
-		}
-	}
-	return nil
 }
 
 func doJSON[T requestPayload](ctx context.Context, config Config, method, path string, payload *T) ([]byte, error) {

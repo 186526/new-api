@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/internal/replaytest"
 	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
 	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/alicebob/miniredis/v2"
@@ -37,17 +38,40 @@ func replayFixture() Snapshot {
 	return Snapshot{ID: common.GetUUID(), Model: "deepseek-flash", Path: "/v1/chat/completions", Session: "private-session", Input: json.RawMessage(`{"model":"deepseek-flash","messages":[{"role":"user","content":"private-message"}],"max_tokens":16}`), Attempts: []Attempt{{Protocol: "claude", Model: "deepseek-flash", Converted: json.RawMessage(`{"system":"private-history"}`), Outbound: json.RawMessage(`{"key":"private-credential"}`), Status: 200}}}
 }
 
-func TestGatewayReplayStore(t *testing.T) {
-	ctx := t.Context()
+func redisFixture(t *testing.T, identity string) *miniredis.Miniredis {
+	t.Helper()
 	instance := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: instance.Addr()})
+	replaytest.SetArchiveInfo(instance, identity)
+	return instance
+}
+
+func usePrimary(t *testing.T, address string) *redis.Client {
+	t.Helper()
+	client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 	old, enabled := common.RDB, common.RedisEnabled
 	common.RDB, common.RedisEnabled = client, true
 	t.Cleanup(func() { common.RDB, common.RedisEnabled = old, enabled; require.NoError(t, client.Close()) })
+	return client
+}
+
+func useStorage(t *testing.T) (*redis.Client, *miniredis.Miniredis) {
+	t.Helper()
+	primary := usePrimary(t, redisFixture(t, "primary").Addr())
+	instance := redisFixture(t, "replay")
+	t.Setenv("REPLAY_REDIS_CONN_STRING", "redis://"+instance.Addr())
+	t.Cleanup(StartStorage())
+	require.True(t, StorageAvailable())
+	return primary, instance
+}
+
+func TestGatewayReplayStore(t *testing.T) {
+	ctx := t.Context()
+	client, instance := useStorage(t)
 	snap := replayFixture()
 	require.NoError(t, Save(ctx, snap))
 	key := prefix + "snapshot:" + snap.ID
-	data, err := client.Get(ctx, key).Bytes()
+	require.Zero(t, client.DBSize(ctx).Val())
+	data, err := StorageClient().Get(ctx, key).Bytes()
 	require.NoError(t, err)
 	require.NotContains(t, string(data), snap.Model)
 	require.Error(t, openRecord(key+"other", data, &Snapshot{}))
@@ -90,22 +114,19 @@ func TestGatewayReplayStore(t *testing.T) {
 }
 
 func TestGatewayReplayRedisUnavailable(t *testing.T) {
-	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	require.NoError(t, client.Close())
-	old, enabled := common.RDB, common.RedisEnabled
-	common.RDB, common.RedisEnabled = client, true
-	t.Cleanup(func() { common.RDB, common.RedisEnabled = old, enabled })
+	primary, instance := useStorage(t)
+	instance.Close()
 	snap := replayFixture()
-	t.Cleanup(func() { snapshots.discard(snap.ID) })
-	require.NoError(t, Save(t.Context(), snap))
-	stored, err := Load(t.Context(), snap.ID)
-	require.NoError(t, err)
-	require.NotContains(t, string(stored.Input), "private")
-	items, err := List(t.Context(), 100)
-	require.NoError(t, err)
-	require.NotEmpty(t, items)
-	run := Run{ID: common.GetUUID()}
+	require.Error(t, Save(t.Context(), snap))
+	_, cached := snapshots.get(snap.ID)
+	require.False(t, cached)
+	_, err := Load(t.Context(), snap.ID)
+	require.Error(t, err)
+	_, err = List(t.Context(), 100)
+	require.Error(t, err)
+	run := Run{ID: common.GetUUID(), CreatedAt: time.Now().Unix()}
 	require.Error(t, run.save(t.Context()))
+	require.Zero(t, primary.DBSize(t.Context()).Val())
 }
 
 type replayTestHost struct{ started chan struct{} }
@@ -155,10 +176,7 @@ func TestGatewayReplayJobs(t *testing.T) {
 	gatewaypolicy.Publish(policy)
 	_, err = Start(ctx, request, host)
 	require.ErrorIs(t, err, ErrBudget)
-	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	old, enabled := common.RDB, common.RedisEnabled
-	common.RDB, common.RedisEnabled = client, true
-	t.Cleanup(func() { common.RDB, common.RedisEnabled = old, enabled; client.Close() })
+	useStorage(t)
 	require.NoError(t, Save(ctx, snap))
 	later := replayFixture()
 	require.NoError(t, Save(ctx, later))

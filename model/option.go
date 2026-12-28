@@ -11,6 +11,7 @@ import (
 	"github.com/186526/new-api/pkg/hookjs"
 	"github.com/186526/new-api/pkg/jsplugin"
 	"github.com/186526/new-api/setting"
+	"github.com/186526/new-api/setting/batch_settlement_setting"
 	"github.com/186526/new-api/setting/cache_setting"
 	"github.com/186526/new-api/setting/config"
 	"github.com/186526/new-api/setting/geminicache_setting"
@@ -19,6 +20,7 @@ import (
 	"github.com/186526/new-api/setting/ratio_setting"
 	"github.com/186526/new-api/setting/safeguard_setting"
 	"github.com/186526/new-api/setting/system_setting"
+	"github.com/186526/new-api/setting/task_pricing_setting"
 	"github.com/186526/new-api/setting/user_hook"
 	"github.com/186526/new-api/setting/websearch_setting"
 	"gorm.io/gorm"
@@ -53,6 +55,7 @@ func InitOptionMap() {
 	common.OptionMap["TelegramOAuthEnabled"] = strconv.FormatBool(common.TelegramOAuthEnabled)
 	common.OptionMap["WeChatAuthEnabled"] = strconv.FormatBool(common.WeChatAuthEnabled)
 	common.OptionMap["TurnstileCheckEnabled"] = strconv.FormatBool(common.TurnstileCheckEnabled)
+	common.OptionMap["InvitationRegisterEnabled"] = "false"
 	common.OptionMap["RegisterEnabled"] = strconv.FormatBool(common.RegisterEnabled)
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
@@ -257,6 +260,7 @@ func loadOptionsFromDatabase() {
 	cache_setting.UpdateAndSync()
 	geminicache_setting.UpdateAndSync()
 	user_hook.UpdateAndSync()
+	batch_settlement_setting.UpdateAndSync()
 	if err := refreshRequestPolicySnapshot(preprocessingOptions); err != nil {
 		common.SysError(common.LogText("invalid request policy: %s", err.Error()))
 	}
@@ -271,6 +275,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if err := task_pricing_setting.ValidateOption(key, value); err != nil {
+		return err
+	}
 	if key == websearch_setting.GroupPoliciesOptionKey {
 		return common.NewMessage("Save tool group policies with a version through /api/tools-api/group-policies")
 	}
@@ -845,6 +852,8 @@ func handleConfigUpdate(key, value string) bool {
 		cache_setting.UpdateAndSync()
 	} else if configName == "gemini_cache_setting" {
 		geminicache_setting.UpdateAndSync()
+	} else if configName == batch_settlement_setting.ConfigName {
+		batch_settlement_setting.UpdateAndSync()
 	} else if configName == "user_hook" {
 		user_hook.UpdateAndSync()
 	} else if configName == "billing_setting" {

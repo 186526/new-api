@@ -20,8 +20,12 @@ const (
 	MsgAuthChannelSelectForbidden = "auth.channel_select_forbidden"
 
 	MsgRateLimitReached      = "rate_limit.reached"
+	MsgDubiasInvalid         = "playground.dubias_invalid"
+	MsgDubiasUnavailable     = "playground.dubias_unavailable"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 
+	MsgGatewayRequestPluginFailed   = "gateway.request_plugin_failed"
+	MsgGatewayRequestRejected       = "gateway.request_rejected"
 	MsgGatewayBudgetExceeded        = "gateway.budget_exceeded"
 	MsgGatewayBudgetSessionRequired = "gateway.budget_session_required"
 	MsgGatewayBudgetUnavailable     = "gateway.budget_unavailable"
@@ -44,6 +48,8 @@ const (
 	MsgQuotaUserInsufficient             = "quota.user_insufficient"
 	MsgQuotaPreConsumeInsufficient       = "quota.pre_consume_insufficient"
 	MsgQuotaSubscriptionInsufficient     = "quota.subscription_insufficient"
+	MsgInvitationUnavailable             = "invitation.unavailable"
+	MsgRelayUpstreamNoOutput             = "relay.upstream_no_output"
 	MsgRelayModelPriceNotConfigured      = "relay.model_price_not_configured"
 	MsgRelayModelPriceNotConfiguredAdmin = "relay.model_price_not_configured_admin"
 	MsgRelayTaskUsagePriceUnsupported    = "relay.task_usage_price_unsupported"

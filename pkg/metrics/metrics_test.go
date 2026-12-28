@@ -231,6 +231,13 @@ func TestParseRedisInfo(t *testing.T) {
 	assert.Equal(t, int64(1048576), values["used_memory"])
 }
 
+func TestRedisOOMCounter(t *testing.T) {
+	values := parseRedisInfo("# Errorstats\r\nerrorstat_OOM:count=17\r\nerrorstat_ERR:count=8\r\n")
+	require.Equal(t, int64(17), values["errorstat_OOM"])
+	require.NotContains(t, values, "used_memory")
+	require.NotContains(t, parseRedisInfo("errorstat_OOM:count=invalid"), "errorstat_OOM")
+}
+
 func TestObserveChannelBalanceUSDUsesDisplayNameThenID(t *testing.T) {
 	ObserveChannelBalanceUSD("test-balance-named", 7, common.ChannelStatusEnabled, 12.5)
 	assert.Equal(t, 12.5, testutil.ToFloat64(channelBalanceUSD.WithLabelValues("test-balance-named", channelConfiguredValue(true), shouldAlertValue(true))))

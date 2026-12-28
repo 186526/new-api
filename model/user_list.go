@@ -126,71 +126,78 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	return users, total, nil
 }
 
-func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) ([]*User, int64, error) {
+type UserSearch struct {
+	Keyword     string `form:"keyword"`
+	Group       string `form:"group"`
+	Role        *int   `form:"role"`
+	Status      *int   `form:"status"`
+	TemplateID  int    `form:"template_id" binding:"min=0"`
+	BatchID     int    `form:"batch_id" binding:"min=0"`
+	ClaimStatus string `form:"claim_status" binding:"omitempty,oneof=unclaimed pending claimed"`
+}
+
+func (filters UserSearch) invitationScope(query *gorm.DB) *gorm.DB {
+	if filters.TemplateID == 0 && filters.BatchID == 0 && filters.ClaimStatus == "" {
+		return query
+	}
+	database := query.Session(&gorm.Session{NewDB: true})
+	roster := database.Model(&PreRegistration{}).Select("user_id")
+	applications := database.Model(&InvitationApplication{}).Select("user_id").Where("status IN ?", []string{"pending", "approved"})
+	if filters.TemplateID > 0 {
+		versions := database.Model(&AccountTemplateVersion{}).Select("id").Where("template_id = ?", filters.TemplateID)
+		roster = roster.Where("version_id IN (?)", versions)
+		applications = applications.Where("version_id IN (?)", versions)
+	}
+	if filters.BatchID > 0 {
+		query = query.Where("id IN (?)", roster.Where("batch_id = ?", filters.BatchID))
+	} else if filters.TemplateID > 0 {
+		query = query.Where("(id IN (?) OR id IN (?))", roster, applications)
+	}
+	switch filters.ClaimStatus {
+	case "unclaimed":
+		return query.Where("id IN (?) AND status = ? AND deleted_at IS NULL", roster, common.UserStatusPendingActivation)
+	case "pending":
+		return query.Where("status = ? AND deleted_at IS NULL", common.UserStatusPendingApproval)
+	case "claimed":
+		return query.Where("id IN (?)", database.Model(&AccountEntitlementGrant{}).Select("user_id"))
+	}
+	return query
+}
+
+func (filters UserSearch) Search(startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
 	var users []*User
 	var total int64
-	var err error
-
-	// 开始事务
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		query := filters.invitationScope(tx.Unscoped().Model(&User{}))
+		pattern := "%" + filters.Keyword + "%"
+		condition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
+		args := []any{pattern, pattern, pattern}
+		if id, err := strconv.Atoi(filters.Keyword); err == nil {
+			condition = "id = ? OR " + condition
+			args = append([]any{id}, args...)
 		}
-	}()
-
-	// 构建基础查询
-	query := tx.Unscoped().Model(&User{})
-
-	// 构建搜索条件
-	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
-	likeArgs := []any{"%" + keyword + "%", "%" + keyword + "%", "%" + keyword + "%"}
-
-	// 尝试将关键字转换为整数ID
-	keywordInt, err := strconv.Atoi(keyword)
-	if err == nil {
-		// 如果是数字，同时搜索ID和其他字段
-		likeCondition = "id = ? OR " + likeCondition
-		likeArgs = append([]any{keywordInt}, likeArgs...)
-	}
-
-	query = query.Where("("+likeCondition+")", likeArgs...)
-	if group != "" {
-		query = query.Where(commonGroupCol+" = ?", group)
-	}
-	if role != nil {
-		query = query.Where("role = ?", *role)
-	}
-	if status != nil {
-		if *status == -1 {
-			query = query.Where("deleted_at IS NOT NULL")
-		} else {
-			query = query.Where("deleted_at IS NULL").Where("status = ?", *status)
+		query = query.Where("("+condition+")", args...)
+		if filters.Group != "" {
+			query = query.Where(commonGroupCol+" = ?", filters.Group)
 		}
-	}
+		if filters.Role != nil {
+			query = query.Where("role = ?", *filters.Role)
+		}
+		if filters.Status != nil {
+			if *filters.Status == -1 {
+				query = query.Where("deleted_at IS NOT NULL")
+			} else {
+				query = query.Where("deleted_at IS NULL AND status = ?", *filters.Status)
+			}
+		}
+		if err := query.Count(&total).Error; err != nil {
+			return err
+		}
+		return order.Apply(query.Omit("password", "access_token")).Limit(num).Offset(startIdx).Find(&users).Error
+	})
+	return users, total, err
+}
 
-	// 获取总数
-	err = query.Count(&total).Error
-	if err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	// 获取分页数据
-	order := resolveUserSortOptions(sortOptions)
-	err = order.Apply(query.Omit("password", "access_token")).Limit(num).Offset(startIdx).Find(&users).Error
-	if err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	// 提交事务
-	if err = tx.Commit().Error; err != nil {
-		return nil, 0, err
-	}
-
-	return users, total, nil
+func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) ([]*User, int64, error) {
+	return (UserSearch{Keyword: keyword, Group: group, Role: role, Status: status}).Search(startIdx, num, resolveUserSortOptions(sortOptions))
 }

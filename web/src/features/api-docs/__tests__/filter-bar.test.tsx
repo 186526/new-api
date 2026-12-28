@@ -44,14 +44,16 @@ describe('ProtocolFilterBar', () => {
     render(<ControlledBar />)
 
     const all = screen.getByRole('button', { name: /All protocols/ })
-    expect(all).toHaveTextContent('8')
+    expect(all).toHaveTextContent('9')
     expect(
       screen.getByRole('button', { name: /^Model protocols/ })
     ).toHaveTextContent('4')
     expect(
       screen.getByRole('button', { name: /^Tool endpoints/ })
     ).toHaveTextContent('3')
-    expect(screen.getByRole('button', { name: /^MCP/ })).toHaveTextContent('1')
+    expect(
+      screen.getByRole('button', { name: /^Protocol services/ })
+    ).toHaveTextContent('2')
   })
 
   it('marks only the active chip as pressed', async () => {
@@ -77,7 +79,7 @@ describe('ProtocolFilterBar', () => {
     const picked: ApiProtocolFilter[] = []
     render(<ControlledBar onChange={(filter) => picked.push(filter)} />)
 
-    await user.click(screen.getByRole('button', { name: /^MCP/ }))
+    await user.click(screen.getByRole('button', { name: /^Protocol services/ }))
 
     expect(picked).toEqual(['service'])
   })

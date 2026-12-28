@@ -23,7 +23,6 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { JsonCodeEditor } from '@/components/json-code-editor'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -58,17 +57,14 @@ import {
   useUpdateProvider,
 } from '../hooks/use-custom-oauth-mutations'
 import {
-  customOAuthFormSchema,
   AUTH_STYLE_OPTIONS,
-  type CustomOAuthProvider,
+  customOAuthFormSchema,
   type CustomOAuthFormValues,
+  type CustomOAuthProvider,
 } from '../types'
-import {
-  ACCESS_DENIED_MESSAGE_TEMPLATES,
-  ACCESS_POLICY_TEMPLATES,
-} from './access-policy-templates'
-import { DiscoveryButton } from './discovery-button'
 import { PresetSelector } from './preset-selector'
+import { ProviderAccessPolicy } from './provider-access-policy'
+import { ProviderEndpoints } from './provider-endpoints'
 
 type ProviderFormDialogProps = {
   open: boolean
@@ -423,107 +419,7 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
           <Separator />
 
           {/* Endpoints */}
-          <div className='space-y-4'>
-            <div className='flex items-center justify-between'>
-              <h4 className='text-sm font-medium'>{t('Endpoints')}</h4>
-              <DiscoveryButton form={form} />
-            </div>
-
-            <FormField
-              control={form.control}
-              name='well_known'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Well-Known URL')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t(
-                        'https://provider.com/.well-known/openid-configuration'
-                      )}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t(
-                      'OIDC discovery URL. Click "Auto-discover" to fetch endpoints automatically.'
-                    )}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='authorization_endpoint'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Authorization Endpoint')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder='https://provider.com/oauth/authorize'
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='token_endpoint'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Token Endpoint')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder='https://provider.com/oauth/token'
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='user_info_endpoint'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('User Info Endpoint')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder='https://provider.com/api/user'
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='scopes'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Scopes')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t('e.g. openid profile email')}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t('Space-separated OAuth scopes')}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </div>
+          <ProviderEndpoints />
 
           <Separator />
 
@@ -598,127 +494,7 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
           <Separator />
 
           {/* Advanced */}
-          <div className='space-y-4'>
-            <h4 className='text-sm font-medium'>{t('Advanced')}</h4>
-
-            <FormField
-              control={form.control}
-              name='access_policy'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Access Policy (JSON)')}</FormLabel>
-                  <FormDescription>
-                    {t(
-                      'Evaluate fields from the provider user info response. Conditions and nested groups use and/or logic.'
-                    )}
-                  </FormDescription>
-                  <FormControl>
-                    <JsonCodeEditor
-                      value={field.value || ''}
-                      onChange={field.onChange}
-                      name={field.name}
-                      onBlur={field.onBlur}
-                      textareaRef={field.ref}
-                      placeholder={t(
-                        'Optional JSON policy to restrict access based on user info fields'
-                      )}
-                      heightClassName='h-40 min-h-40 max-h-40'
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t(
-                      'Supported operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, not_contains, exists, not_exists. Leave empty to allow all users.'
-                    )}
-                  </FormDescription>
-                  <div className='flex flex-wrap gap-2'>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='xs'
-                      onClick={() =>
-                        form.setValue(
-                          'access_policy',
-                          ACCESS_POLICY_TEMPLATES.levelAndActive,
-                          { shouldDirty: true, shouldValidate: true }
-                        )
-                      }
-                    >
-                      {t('Fill template: level and active')}
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='xs'
-                      onClick={() =>
-                        form.setValue(
-                          'access_policy',
-                          ACCESS_POLICY_TEMPLATES.orgOrRole,
-                          { shouldDirty: true, shouldValidate: true }
-                        )
-                      }
-                    >
-                      {t('Fill template: organization or role')}
-                    </Button>
-                  </div>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='access_denied_message'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Access Denied Message')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t(
-                        'e.g. Requires level {{required}}; your current level is {{current}}'
-                      )}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t(
-                      'Available variables: {{provider}}, {{field}}, {{op}}, {{required}}, {{current}}, and paths such as {{current.roles}}.'
-                    )}
-                  </FormDescription>
-                  <div className='flex flex-wrap gap-2'>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='xs'
-                      onClick={() =>
-                        form.setValue(
-                          'access_denied_message',
-                          ACCESS_DENIED_MESSAGE_TEMPLATES.level,
-                          { shouldDirty: true }
-                        )
-                      }
-                    >
-                      {t('Fill template: level message')}
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='xs'
-                      onClick={() =>
-                        form.setValue(
-                          'access_denied_message',
-                          ACCESS_DENIED_MESSAGE_TEMPLATES.org,
-                          { shouldDirty: true }
-                        )
-                      }
-                    >
-                      {t('Fill template: organization message')}
-                    </Button>
-                  </div>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </div>
+          <ProviderAccessPolicy />
         </SettingsForm>
       </Form>
     </Dialog>

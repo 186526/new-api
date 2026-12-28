@@ -184,6 +184,9 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		other.SetPublic("error_type", err.GetErrorType())
 		other.SetPublic("error_code", err.GetErrorCode())
 		other.SetPublic("status_code", err.StatusCode)
+		if relayInfo != nil && relayInfo.StreamStatus.EmptyFailure() {
+			other.SetPublic("empty_failure", true)
+		}
 		for key, value := range hookAdminInfo(c) {
 			other.SetAdmin(key, value)
 		}

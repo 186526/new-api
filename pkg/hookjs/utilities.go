@@ -1,6 +1,7 @@
 package hookjs
 
 import (
+	"container/list"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -122,10 +123,11 @@ func (u hostUtility) kvSet(key string, payload string) (string, bool) {
 type hookKVStore struct {
 	mu      sync.Mutex
 	entries map[string]hookKVEntry
-	order   []string
+	order   list.List
 }
 
 type hookKVEntry struct {
+	position  *list.Element
 	value     string
 	expiresAt time.Time
 }
@@ -153,8 +155,7 @@ func (s *hookKVStore) Get(scriptKey, key string) (string, bool) {
 		return "", false
 	}
 	if !entry.expiresAt.IsZero() && time.Now().After(entry.expiresAt) {
-		delete(s.entries, combined)
-		s.order = removeString(s.order, combined)
+		s.remove(combined, entry)
 		return "", false
 	}
 	return entry.value, true
@@ -172,17 +173,17 @@ func (s *hookKVStore) Set(scriptKey, key, value string, ttl time.Duration) bool 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.entries[combined]; !exists {
+	entry, exists := s.entries[combined]
+	if !exists {
 		if len(s.entries) >= HookKVKeyLimit {
-			for len(s.entries) >= HookKVKeyLimit && len(s.order) > 0 {
-				oldest := s.order[0]
-				s.order = s.order[1:]
-				delete(s.entries, oldest)
-			}
+			oldest := s.order.Front().Value.(string)
+			s.remove(oldest, s.entries[oldest])
 		}
-		s.order = append(s.order, combined)
+		entry.position = s.order.PushBack(combined)
 	}
-	s.entries[combined] = hookKVEntry{value: value, expiresAt: time.Now().Add(ttl)}
+	entry.value = value
+	entry.expiresAt = time.Now().Add(ttl)
+	s.entries[combined] = entry
 	return true
 }
 
@@ -194,11 +195,11 @@ func (s *hookKVStore) Delete(scriptKey, key string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, found := s.entries[combined]; !found {
+	entry, found := s.entries[combined]
+	if !found {
 		return false
 	}
-	delete(s.entries, combined)
-	s.order = removeString(s.order, combined)
+	s.remove(combined, entry)
 	return true
 }
 
@@ -209,12 +210,7 @@ func (s *hookKVStore) Len() int {
 	return len(s.entries)
 }
 
-func removeString(values []string, target string) []string {
-	kept := values[:0]
-	for _, value := range values {
-		if value != target {
-			kept = append(kept, value)
-		}
-	}
-	return kept
+func (s *hookKVStore) remove(key string, entry hookKVEntry) {
+	s.order.Remove(entry.position)
+	delete(s.entries, key)
 }

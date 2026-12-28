@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/186526/new-api/common"
@@ -14,6 +15,7 @@ import (
 	kitdto "github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service/upstreamhealth"
+	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/186526/new-api/setting/model_setting"
 	"github.com/186526/new-api/setting/reasoning"
 	"github.com/gin-gonic/gin"
@@ -46,7 +48,11 @@ func HealthModel(channelType int, name string) string {
 }
 
 func (policy webSearchGroupPolicy) selectForRequest(param *RetryParam, group string, retry int, filters []dto.ChannelFilter) (*model.Channel, error) {
-	if policy.contract != "" || !upstreamhealth.Enabled() {
+	if policy.contract != "" {
+		return policy.selectChannel(group, param.ModelName, retry, filters)
+	}
+	target := assignedCanary(param, group)
+	if target == 0 && !upstreamhealth.Enabled() {
 		return policy.selectChannel(group, param.ModelName, retry, filters)
 	}
 	path := param.RequestPath
@@ -57,11 +63,59 @@ func (policy webSearchGroupPolicy) selectForRequest(param *RetryParam, group str
 	if protocol == "" {
 		return policy.selectChannel(group, param.ModelName, retry, filters)
 	}
-	weights := healthWeights(param.Ctx, param.ModelName, protocol)
-	return weights.Choose(group, param.ModelName, retry, filters)
+	if target == 0 && !gatewaypolicy.Get().HealthEWMA {
+		return healthWeights(param.Ctx, param.ModelName, protocol).Choose(group, param.ModelName, retry, filters)
+	}
+	return healthDraw{param: param, group: group, protocol: protocol, target: target}.choose(retry, filters)
+}
+
+type healthDraw struct {
+	param           *RetryParam
+	group, protocol string
+	target          int
+}
+
+func (selection healthDraw) choose(retry int, filters []dto.ChannelFilter) (*model.Channel, error) {
+	param := selection.param
+	ctx := context.Background()
+	if param.Ctx.Request != nil {
+		ctx = param.Ctx.Request.Context()
+	}
+	exclusions := slices.Clone(filters)
+	for {
+		reports := make(map[int]upstreamhealth.Report)
+		var paused []int
+		draw := model.ChannelWeighting(func(channels []*model.Channel) map[int]float64 {
+			factors := selectionWeights(param.Ctx, param.ModelName, selection.protocol, reports)(channels)
+			for id, factor := range factors {
+				if factor == 0 {
+					paused = append(paused, id)
+				}
+			}
+			preferCanary(channels, factors, selection.target)
+			return factors
+		})
+		channel, err := draw.Choose(selection.group, param.ModelName, retry, exclusions)
+		if err != nil || channel == nil && len(paused) == 0 {
+			return channel, err
+		}
+		if channel != nil {
+			if reports[channel.Id].AcquireProbe(ctx) {
+				return channel, nil
+			}
+			paused = append(paused, channel.Id)
+		}
+		// Recompute the priority bucket after excluding paused channels. Never
+		// reuse the previous priority's report or remove caller restrictions.
+		exclusions = append(exclusions, dto.ChannelFilter{Kind: dto.FilterExcludedChannels, ExcludedChannelIDs: paused})
+	}
 }
 
 func healthWeights(c *gin.Context, name, protocol string) model.ChannelWeighting {
+	return selectionWeights(c, name, protocol, nil)
+}
+
+func selectionWeights(c *gin.Context, name, protocol string, reports map[int]upstreamhealth.Report) model.ChannelWeighting {
 	return func(channels []*model.Channel) map[int]float64 {
 		candidates := make([]upstreamhealth.Candidate, 0, len(channels))
 		for _, channel := range channels {
@@ -77,6 +131,9 @@ func healthWeights(c *gin.Context, name, protocol string) model.ChannelWeighting
 		}
 		weights := make(map[int]float64, len(channels))
 		for _, report := range upstreamhealth.Reports(ctx, candidates, false) {
+			if reports != nil {
+				reports[report.ChannelID] = report
+			}
 			weights[report.ChannelID] = report.Multiplier
 		}
 		return weights

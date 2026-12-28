@@ -433,7 +433,7 @@ function videoProfile(ctx) {
 // completion overlays the delivered resolution.
 function videoResolution(ctx) {
   const req = ctx.requestBody || {};
-  const metadata = req.metadata || {};
+  const metadata = req.vendorBody || req.metadata || {};
   const profile = videoProfile(ctx);
   const raw = trimmed(metadata.resolution || req.size).toLowerCase();
   const recognized = SEEDANCE_RESOLUTIONS.includes(raw) || raw.replace("*", "x").split("x").length === 2;
@@ -534,6 +534,11 @@ function imageSize(size, profile, layered) {
   return { size: dims.width + "x" + dims.height, pixels: dims.pixels };
 }
 
+function validateImageResponseFormat(format) {
+  if (format !== undefined && format !== "url" && format !== "b64_json")
+    throw new Error("response_format must be url or b64_json");
+}
+
 // Builds the upstream /api/v3/images/generations body. Unknown fields pass
 // through so the native route mirrors the official API; documented fields are
 // type-checked and model capabilities are enforced here. Live probes (2026-09)
@@ -572,7 +577,8 @@ function convertImage(ctx) {
   // The host caps the upstream JSON response and the persisted task data at
   // 1 MiB and serves images through artifact URLs, so it cannot reliably accept
   // or persist Base64 image payloads; this route is URL-only.
-  if (body.response_format !== undefined && body.response_format !== "url") throw new Error("response_format must be url");
+  validateImageResponseFormat(body.response_format);
+  if (body.response_format === "b64_json") throw new Error("response_format must be url on this route");
   if (body.seed !== undefined && !Number.isInteger(body.seed)) throw new Error("seed must be an integer");
   if (body.guidance_scale !== undefined && (typeof body.guidance_scale !== "number" || !Number.isFinite(body.guidance_scale)))
     throw new Error("guidance_scale must be a number");
@@ -709,6 +715,16 @@ function responsesOutputText(ctx, task) {
   return parts.join("\n\n");
 }
 
+const ERROR_CODES = {
+  400: "InvalidParameter",
+  401: "AuthenticationError",
+  403: "AccessDenied",
+  404: "NotFound",
+  408: "RequestTimeout",
+  413: "InvalidParameter",
+  429: "AccountRateLimitExceeded",
+};
+
 export const native = {
   createTask: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
@@ -716,27 +732,13 @@ export const native = {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("request body must be an object");
     const model = trimmed(body.model);
     if (!model) throw new Error("model is required");
+    if (body.callback_url != null) throw new Error("callback_url is not supported; query the task instead");
     if (body.content !== undefined && !Array.isArray(body.content)) throw new Error("content must be an array");
     const content = Array.isArray(body.content) ? body.content : [];
-    const texts = [];
-    let hasReference = false;
-    for (const item of content) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      if (item.type === "text" && typeof item.text === "string") texts.push(item.text);
-      else hasReference = true;
-    }
-    if (!texts.length && !hasReference) throw new Error("content is required");
-    const requestBody = {
-      model: model,
-      prompt: texts
-        .filter(function (text) {
-          return trimmed(text);
-        })
-        .join("\n"),
-      metadata: body,
-    };
-    const seconds = Number(body.duration);
-    if (Number.isFinite(seconds) && seconds > 0) requestBody.seconds = seconds;
+    const items = content.filter((item) => item && typeof item === "object" && !Array.isArray(item));
+    if (!items.length) throw new Error("content is required");
+    const hasReference = items.some((item) => item.type !== "text");
+    const requestBody = { model: model, vendorBody: body };
     const intent = { kind: "submit", model: model, action: hasReference ? "image_to_video" : "text_to_video", requestBody: requestBody };
     const originTaskIds = draftTaskIds(content);
     if (originTaskIds.length) intent.originTaskIds = originTaskIds;
@@ -747,10 +749,14 @@ export const native = {
     return Object.assign({}, data, { id: task.task_id });
   },
   taskStatus: function (ctx, task) {
-    if (task.data && typeof task.data === "object" && !Array.isArray(task.data)) return Object.assign({}, task.data, { id: task.task_id });
     const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "running", SUCCESS: "succeeded", FAILURE: "failed" };
-    const output = { id: task.task_id, status: statusMap[task.status] || "queued" };
-    if (task.fail_reason) output.error = { message: task.fail_reason };
+    const data = task.data && typeof task.data === "object" && !Array.isArray(task.data) ? task.data : {};
+    const output = Object.assign({}, data, { id: task.task_id });
+    if (typeof output.status !== "string") output.status = statusMap[task.status] || "queued";
+    if (task.status === "FAILURE" && !["expired", "cancelled"].includes(output.status)) {
+      output.status = "failed";
+      if (!output.error) output.error = { code: "InternalServiceError", message: task.fail_reason || "task failed" };
+    }
     return output;
   },
   createImage: function (ctx) {
@@ -760,7 +766,8 @@ export const native = {
     const model = trimmed(body.model);
     if (!model) throw new Error("model is required");
     // The host presents one JSON response after the upstream call completes; upstream SSE is not forwarded.
-    if (body.stream !== undefined && body.stream !== false)
+    if (body.stream !== undefined && typeof body.stream !== "boolean") throw new Error("stream must be a boolean");
+    if (body.stream === true)
       throw new Error("stream is not supported on this route; the complete JSON response is returned once all images are generated");
     const requestBody = Object.assign({}, body, { model: model });
     const converted = convertImage({ model: model, requestBody: requestBody });
@@ -770,7 +777,7 @@ export const native = {
     return task.data && typeof task.data === "object" && !Array.isArray(task.data) ? task.data : {};
   },
   error: function (ctx, error) {
-    return { error: { code: error.code, message: error.message } };
+    return { error: { code: ERROR_CODES[error.httpStatus] || error.code || "InternalServiceError", message: error.message } };
   },
 };
 
@@ -787,9 +794,25 @@ export function buildSubmitRequest(ctx) {
     };
   }
   const req = ctx.requestBody;
-  const metadata = req.metadata || {};
   // Reject output tiers the model does not offer before any quota is reserved.
   videoResolution(ctx);
+  const body = req.vendorBody ? Object.assign({}, req.vendorBody) : videoRequestBody(req);
+  body.model = ctx.upstreamModel || body.model;
+  body.content = rewriteDraftTaskContent(body.content, ctx.originTasks);
+  const hasReference = body.content.some((item) => item && typeof item === "object" && item.type !== "text");
+  return {
+    url: apiRoot(ctx) + "/api/v3/contents/generations/tasks",
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
+    body: body,
+    action: hasReference ? "image_to_video" : "text_to_video",
+    rewriteModel: body.model,
+  };
+}
+
+// Only the host protocols flatten input. Ark preserves the order of mixed media.
+function videoRequestBody(req) {
+  const metadata = req.metadata || {};
   const body = Object.assign({ model: req.model || "", content: [] }, metadata);
   const imageContent = [];
   const images = Array.isArray(req.images) ? req.images : [];
@@ -804,19 +827,10 @@ export function buildSubmitRequest(ctx) {
   }
   const hasReference = body.content.length > 0;
   if (trimmed(req.prompt) || !hasReference) body.content.push({ type: "text", text: req.prompt || "" });
-  if (Array.isArray(body.content)) body.content = rewriteDraftTaskContent(body.content, ctx.originTasks);
   // -1 lets the model pick the length; extractUsage reserves the longest one.
   const seconds = Number.parseInt(req.seconds || "", 10);
   if (seconds > 0 || seconds === -1) body.duration = seconds;
-  body.model = ctx.upstreamModel || body.model;
-  return {
-    url: apiRoot(ctx) + "/api/v3/contents/generations/tasks",
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
-    body: body,
-    action: hasReference ? "image_to_video" : "text_to_video",
-    rewriteModel: body.model,
-  };
+  return body;
 }
 
 export function parseSubmitResponse(ctx, resp) {
@@ -846,7 +860,7 @@ export function extractUsage(ctx) {
     return facts;
   }
   const req = ctx.requestBody || {};
-  const metadata = req.metadata || {};
+  const metadata = req.vendorBody || req.metadata || {};
   if (ctx.usagePurpose === "billing_ratios") {
     const ratio = videoInputRatio(ctx.upstreamModel || ctx.model, metadata.resolution, metadata.content);
     return ratio === 1 ? null : { video_input_ratio: ratio };
@@ -854,7 +868,8 @@ export function extractUsage(ctx) {
   const profile = videoProfile(ctx);
   // A missing duration or -1 (the model picks the length; Seedance 2.5
   // defaults to it) reserves the longest duration the model can produce.
-  let seconds = Number(req.seconds || req.duration || metadata.duration || 0);
+  const stated = req.seconds || req.duration || metadata.duration;
+  let seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : 0;
   if (!Number.isFinite(seconds) || seconds <= 0) {
     const frames = Number(metadata.frames);
     seconds = Number.isFinite(frames) && frames > 0 ? Math.floor(frames / 24) : profile.maxDuration;
@@ -890,8 +905,8 @@ export function buildQueryRequest(ctx) {
 }
 
 export function parseTaskResult(ctx, body) {
-  if (body.status === "pending" || body.status === "queued") return { status: "QUEUED", progress: "10%" };
-  if (body.status === "processing" || body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
+  if (body.status === "queued") return { status: "QUEUED", progress: "10%" };
+  if (body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
   if (body.status === "succeeded") {
     const result = { status: "SUCCESS", progress: "100%", url: body.content && body.content.video_url ? body.content.video_url : "" };
     const usage = body.usage || {};
@@ -1100,8 +1115,7 @@ export const protocols = {
       } else throw new Error("JSON or multipart body required");
       if (req.stream !== undefined && req.stream !== false)
         throw new Error("stream is not supported; the complete image response is returned once all images are generated");
-      if (req.response_format !== undefined && req.response_format !== "url" && req.response_format !== "b64_json")
-        throw new Error("response_format must be url or b64_json");
+      validateImageResponseFormat(req.response_format);
       // Seedream has no per-request image count; multiple images come from group generation.
       if (req.n !== undefined && req.n !== null && req.n !== 1) throw new Error("n must be 1; use sequential_image_generation for multiple images");
       if (req.mask !== undefined) throw new Error("mask is not supported");
@@ -1154,14 +1168,10 @@ protocols.openai_video = {
       if (seconds !== undefined && Number(seconds) !== -1 && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
         throw new Error("seconds must be -1 or between 1 and 3600");
       const requestBody = Object.assign({}, req, { model: ctx.model });
+      delete requestBody.vendorBody;
       // buildSubmitRequest reads seconds; duration is accepted as its alias.
       if (seconds !== undefined) requestBody.seconds = seconds;
-      return {
-        kind: "submit",
-        model: ctx.model,
-        action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-        requestBody: requestBody,
-      };
+      return videoIntent(requestBody);
     }
     const first = function (name) {
       const values = (ctx.body.fields || {})[name] || [];
@@ -1189,14 +1199,22 @@ protocols.openai_video = {
     const seconds = req.seconds === undefined ? req.duration : req.seconds;
     if (seconds !== undefined && Number(seconds) !== -1 && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
       throw new Error("seconds must be -1 or between 1 and 3600");
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
+    delete req.vendorBody;
+    return videoIntent(Object.assign({}, req, { model: ctx.model }));
   },
   render: function (ctx, task) {
     return legacyRenderers.openai_video(task);
   },
 };
+
+function videoIntent(req) {
+  const intent = {
+    kind: "submit",
+    model: req.model,
+    action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
+    requestBody: req,
+  };
+  const ids = draftTaskIds((req.metadata || {}).content);
+  if (ids.length) intent.originTaskIds = ids;
+  return intent;
+}

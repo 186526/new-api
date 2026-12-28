@@ -223,6 +223,57 @@ describe('header passthrough quick option', () => {
   })
 })
 
+const EMPTY_FAILURE_SWITCH = {
+  name: 'Waive model fees for failed streams with no output',
+}
+
+test.each(['inline', 'stacked'] as const)(
+  '%s keeps the empty failure waiver off by default and persists explicit changes',
+  async (layout) => {
+    const user = userEvent.setup()
+    const saved: ChannelFormValues[] = []
+    render(
+      <QuickOptionsHarness
+        layout={layout}
+        confirm={() => Promise.resolve(true)}
+        onSave={(values) => saved.push(values)}
+      />
+    )
+    const toggle = screen.getByRole('switch', EMPTY_FAILURE_SWITCH)
+    expect(toggle).not.toBeChecked()
+    const save = screen.getByRole('button', { name: 'Save' })
+    await user.click(toggle)
+    await user.click(save)
+    await waitFor(() => expect(saved).toHaveLength(1))
+    const payload = transformFormDataToCreatePayload(saved[0]).channel
+    expect(JSON.parse(payload.setting ?? '{}').no_charge_empty_failure).toBe(
+      true
+    )
+    const channel = channelSchema.parse({
+      setting: payload.setting,
+      type: 1,
+      key: '',
+      name: 'Test stream channel',
+      id: 10,
+      status: 1,
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+    })
+    expect(
+      transformChannelToFormDefaults(channel).no_charge_empty_failure
+    ).toBe(true)
+    await user.click(toggle)
+    await user.click(save)
+    await waitFor(() => expect(saved).toHaveLength(2))
+    const update = transformFormDataToUpdatePayload(saved[1], channel.id)
+    expect(JSON.parse(update.setting ?? '{}')).not.toHaveProperty(
+      'no_charge_empty_failure'
+    )
+  }
+)
+
 describe('body passthrough quick option', () => {
   test.each([
     { channelType: 1, enabled: true },
@@ -309,6 +360,9 @@ test('task plugin channels hide both passthrough switches', () => {
       confirm={() => Promise.resolve(true)}
     />
   )
+  expect(
+    screen.queryByRole('switch', EMPTY_FAILURE_SWITCH)
+  ).not.toBeInTheDocument()
   expect(screen.queryByRole('switch', BODY_SWITCH)).not.toBeInTheDocument()
   expect(screen.queryByRole('switch', HEADERS_SWITCH)).not.toBeInTheDocument()
   expect(

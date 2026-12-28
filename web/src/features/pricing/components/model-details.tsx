@@ -19,7 +19,3 @@ For commercial licensing, please contact support@quantumnous.com
 export { ModelDetails } from './model-details/model-details-page'
 export { ModelDetailsContent } from './model-details/model-details-content'
 export { ModelDetailsDrawer } from './model-details/model-details-drawer'
-export type {
-  ModelDetailsContentProps,
-  ModelDetailsDrawerProps,
-} from './model-details/types'

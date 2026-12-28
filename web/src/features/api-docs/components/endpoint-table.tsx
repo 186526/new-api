@@ -91,7 +91,7 @@ function EndpointPath(props: { row: EndpointRow }) {
 
 function StreamCell(props: { row: EndpointRow }) {
   const { t } = useTranslation()
-  const streams = props.row.stream === 'sse'
+  const streams = props.row.stream !== 'none'
   const description = endpointStreamDescription(t, props.row.stream)
 
   return (

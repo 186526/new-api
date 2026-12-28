@@ -75,6 +75,11 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return false
 		}
 		for _, result := range failureResults {
+			// FailResponsesStream includes a generic error followed by the typed
+			// terminal. The Responses protocol carries the error on the terminal.
+			if event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent); ok && event.Type == "error" {
+				continue
+			}
 			if !sendResult(result) {
 				return true
 			}
@@ -203,7 +208,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		// what master charges for the same stream. The guard only stops the
 		// estimate from being filled in; it never zeroes a usage that was
 		// stated.
-		if claudeInfo.ResponseText.Len() > 0 {
+		if info.StreamStatus.OutputDelivered() {
 			completeClaudeStreamUsage(c, info, claudeInfo)
 		}
 		return claudeInfo.Usage, nil
@@ -217,6 +222,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	// upstream announced is already closed above, a client that left reads no
 	// frame, and a stream whose writes are failing cannot carry one.
 	if claudeResponsesStreamTruncated(c, info.StreamStatus) {
+		if failure := service.EmptyStreamRefusal(c, info); failure != nil {
+			return nil, failure
+		}
 		// The usage the upstream reported when it opened the stream is not the
 		// usage of the answer it sent before it stopped. The completion this
 		// step fills in is what the stream is settled with, so skipping it
@@ -227,7 +235,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return claudeInfo.Usage, nil
 	}
 
-	HandleStreamFinalResponse(c, info, claudeInfo)
+	if failure := HandleStreamFinalResponse(c, info, claudeInfo); failure != nil {
+		return nil, failure
+	}
 	openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 	state.SetUsage(&openAIUsage)
 	finalResults, err := service.FinalizeStreamResponse(c, info, state)

@@ -31,6 +31,22 @@ const limit = z
   })
   .refine((value) => Boolean(value.round || value.session))
 
+const rolling = z
+  .strictObject({
+    user_id: z.int().nonnegative().optional(),
+    token_id: z.int().nonnegative().optional(),
+    group: z
+      .string()
+      .refine((value) => value === value.trim())
+      .optional(),
+    window: z.enum(['1h', '24h', '7d', '30d']),
+    quota: quota.positive(),
+  })
+  .refine(
+    (value) =>
+      [value.user_id, value.token_id, value.group].filter(Boolean).length === 1
+  )
+
 const member = z.strictObject({
   model: z
     .string()
@@ -57,8 +73,10 @@ export const gatewayPolicy = z
     summary_model: z.string().default(''),
     summary_group: z.string().default(''),
     health: z.boolean().default(true),
+    health_ewma: z.boolean().optional(),
     cache_diff: z.boolean().default(true),
     replay: z.boolean().default(true),
+    replay_capture: z.boolean().optional(),
     sample_percent: z.int().min(0).max(100).default(1),
     shadow_quota: quota.default(0),
     intent_model: z
@@ -68,6 +86,32 @@ export const gatewayPolicy = z
     intent_group: z.string().default(''),
     routes: z.array(route).default([]),
     limits: z.array(limit).default([]),
+    rolling: z.array(rolling).optional(),
+    experiments: z
+      .array(
+        z.strictObject({
+          version: z.string().min(1).max(64),
+          mode: z.enum(['canary', 'mirror']),
+          model: z.string().trim().min(1),
+          channel_id: z.int().positive(),
+          percent: z.int().min(0).max(100),
+          user_id: z.int().nonnegative().optional(),
+          token_id: z.int().nonnegative().optional(),
+          group: z.string().optional(),
+        })
+      )
+      .max(128)
+      .refine(
+        (items) =>
+          new Set(items.map((item) => item.version)).size === items.length
+      )
+      .optional(),
+    exact_cache: z
+      .strictObject({
+        version: z.string().min(1).max(64),
+        models: z.array(z.string().trim().min(1)).min(1),
+      })
+      .optional(),
   })
   .superRefine((policy, context) => {
     const names = new Set(policy.routes.map((item) => item.name))
@@ -95,6 +139,7 @@ export type GatewayPolicy = z.infer<typeof gatewayPolicy>
 
 export const gatewayExample = {
   ...gatewayPolicy.parse({}),
+  replay_capture: false,
   intent_model: 'jev-latest',
   intent_group: 'default',
   summary_model: 'gpt-4o-mini',

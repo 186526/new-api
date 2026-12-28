@@ -49,7 +49,7 @@ func AdjustUserQuotaWithActor(userID int, mode string, value int, actor UserQuot
 		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
 			return err
 		}
-		if actor.Role != common.RoleRootUser && actor.Role <= user.Role {
+		if user.PendingInvitation() || (actor.Role != common.RoleRootUser && actor.Role <= user.Role) {
 			return ErrUserQuotaPermission
 		}
 		if SQLQuotaLedgerWriterEnabled() {

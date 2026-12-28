@@ -163,8 +163,11 @@ func (snap *Snapshot) stripBodies() {
 }
 
 func Save(ctx context.Context, snap Snapshot) error {
-	if !enabled() {
+	if !gatewaypolicy.Get().CaptureEnabled() {
 		return ErrDisabled
+	}
+	if !StorageAvailable() {
+		return ErrStorage
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -193,24 +196,15 @@ func Save(ctx context.Context, snap Snapshot) error {
 	if err != nil {
 		return err
 	}
-	if client := shared(); client != nil {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		_, err = client.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			pipe.Set(ctx, key, raw, ttl)
-			pipe.Set(ctx, prefix+"meta:"+snap.ID, meta, ttl)
-			pipe.ZAdd(ctx, indexKey, &redis.Z{Member: snap.ID, Score: float64(snap.CreatedAt) + float64(snap.CreatedMicros%1_000_000)/1e6})
-			pipe.ZRemRangeByScore(ctx, indexKey, "-inf", expiryScore())
-			pipe.Expire(ctx, indexKey, retention)
-			return nil
+	if state := storage.Load(); state != nil && state.client != nil {
+		return state.snapshots.apply(ctx, state.client, recordWrite{
+			action: "snapshot", id: snap.ID, created: snap.CreatedAt, micros: snap.CreatedMicros,
+			data: raw, summary: meta,
 		})
-		if err == nil {
-			snapshots.discard(snap.ID)
-			return nil
-		}
 	}
-	// Only recordings may fall back on a shared-store outage. Job state and
-	// reservations must remain authoritative across admin replicas.
+	if !localOnly() {
+		return ErrStorage
+	}
 	snapshots.put(snap.ID, localRecord{data: raw, summary: meta, expires: time.Unix(snap.CreatedAt, 0).Add(retention)})
 	return nil
 }
@@ -238,20 +232,33 @@ func (cache *memoryStore) read(ctx context.Context, key string, id string, into 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if entry, ok := cache.get(id); ok {
-		return openRecord(key, entry.data, into)
+	if localOnly() {
+		if entry, ok := cache.get(id); ok {
+			return openRecord(key, entry.data, into)
+		}
+		return ErrNotFound
 	}
-	if client := shared(); client != nil {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		data, err := client.Get(ctx, key).Bytes()
-		if errors.Is(err, redis.Nil) {
-			return ErrNotFound
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var unavailable bool
+	client, legacy := StorageClient(), legacyClient()
+	if client == nil && legacy == nil {
+		return ErrStorage
+	}
+	for _, source := range []*redis.Client{client, legacy} {
+		if source == nil {
+			continue
 		}
-		if err != nil {
-			return err
+		data, err := source.Get(ctx, key).Bytes()
+		if err == nil {
+			return openRecord(key, data, into)
 		}
-		return openRecord(key, data, into)
+		if !errors.Is(err, redis.Nil) {
+			unavailable = true
+		}
+	}
+	if unavailable {
+		return ErrStorage
 	}
 	return ErrNotFound
 }

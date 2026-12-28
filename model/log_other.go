@@ -41,6 +41,7 @@ type LogOther struct {
 	adminInfo map[string]any
 	rootInfo  map[string]any
 	auditInfo map[string]any
+	replay    *ReplayLog
 }
 
 func NewLogOther() *LogOther {

@@ -79,6 +79,17 @@ afterEach(() => {
   Object.defineProperty(window, 'location', { value: originalLocation })
 })
 
+test('shows the administrator path when User Hook fails to load', async () => {
+  vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'))
+
+  renderPage()
+
+  expect(await screen.findByText('User Hook is unavailable')).toBeVisible()
+  expect(
+    screen.getByText('Console → Admin → Gateway Hook → User Hook')
+  ).toBeVisible()
+})
+
 test('renders User Hook with the API key entry and the loaded script list', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/hooks/guardrails') {
@@ -120,7 +131,14 @@ test('shows the empty state and no script requests when User Hook is unavailable
   renderPage()
 
   expect(await screen.findByText('User Hook is unavailable')).toBeVisible()
-  expect(screen.getByText('Ask an administrator to enable it.')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Ask an administrator to enable user Hook at Console → Admin → Gateway Hook → User Hook.'
+    )
+  ).toBeVisible()
+  expect(
+    screen.getByText('Console → Admin → Gateway Hook → User Hook')
+  ).toBeVisible()
   expect(
     screen.queryByRole('heading', { name: 'Hook scripts' })
   ).not.toBeInTheDocument()

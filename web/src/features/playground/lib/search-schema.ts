@@ -25,14 +25,7 @@ import {
 
 import { replayId } from './replay-api'
 
-export const PLAYGROUND_MODES = [
-  'chat',
-  'tools',
-  'systemone',
-  'replay',
-] as const
-
-export type PlaygroundMode = (typeof PLAYGROUND_MODES)[number]
+const PLAYGROUND_MODES = ['chat', 'tools', 'systemone', 'replay'] as const
 
 /**
  * Accepts either the contract name (`tools/search`) or the public path
@@ -60,5 +53,3 @@ export const playgroundSearchSchema = z
     ...search,
     model: search.endpoint === 'alpha/search' ? search.model : undefined,
   }))
-
-export type PlaygroundSearch = z.infer<typeof playgroundSearchSchema>

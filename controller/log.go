@@ -181,8 +181,12 @@ func SearchUserLogs(c *gin.Context) {
 }
 
 func GetLogByKey(c *gin.Context) {
-	tokenId := c.GetInt("token_id")
-	if tokenId == 0 {
+	tokenId, err := strconv.Atoi(c.Query("token_id"))
+	if err != nil || tokenId <= 0 {
+		common.ApiErrorI18n(c, i18n.MsgTokenInvalid)
+		return
+	}
+	if _, err := model.GetTokenByIds(tokenId, c.GetInt("id")); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgTokenInvalid)
 		return
 	}

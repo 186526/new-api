@@ -199,7 +199,7 @@ func invalidateUserCache(userId int) error {
 // the balance spendable. A hash that already carries a ledger keeps it: only a
 // publish with no ledger before it derives one from the balance.
 func populateUserCache(user User) error {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || user.PendingInvitation() {
 		return nil
 	}
 	if err := writeUserCache(user.ToBaseUser(), true); err != nil {

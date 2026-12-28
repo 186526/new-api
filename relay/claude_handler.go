@@ -13,6 +13,7 @@ import (
 	"github.com/186526/new-api/relay/channel"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relay/requestplugin"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/relayconvert"
 	"github.com/186526/new-api/relaykit/types"
@@ -115,6 +116,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	err = helper.ModelMappedHelper(c, info, request)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+	}
+	if refusal := requestplugin.Request(c, info); refusal != nil {
+		return refusal
 	}
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
 		return newConvertRequestFailedError(c, info, err)
@@ -279,6 +283,10 @@ func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor chann
 		jsonData = PrepareOutboundBody(jsonData, info.ChannelId, info.OriginModelName)
 	}
 	// apply param override
+	jsonData, refusal := requestplugin.Outbound(c, info, jsonData)
+	if refusal != nil {
+		return nil, nil, refusal
+	}
 	if len(info.ParamOverride) > 0 {
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 		if err != nil {

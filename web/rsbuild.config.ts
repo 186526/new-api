@@ -36,7 +36,15 @@ export default defineConfig(({ envMode }) => {
   const isProd = envMode === 'production'
   const devProxy = Object.fromEntries(
     (
-      ['/api', '/v1', '/mj', '/pg', '/moonshot.service', '/systemone'] as const
+      [
+        '/api',
+        '/v1',
+        '/mj',
+        '/pg',
+        '/moonshot.service',
+        '/systemone',
+        '/mcp',
+      ] as const
     ).map((key) => [key, { target: serverUrl, changeOrigin: true }])
   ) as Record<string, { target: string; changeOrigin: boolean }>
 

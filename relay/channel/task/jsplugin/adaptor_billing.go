@@ -14,6 +14,8 @@ import (
 	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
 	relaycommon "github.com/186526/new-api/relay/common"
 	kitdto "github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/billing_setting"
+	"github.com/186526/new-api/setting/task_pricing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -66,6 +68,9 @@ func (a *TaskAdaptor) ExtractUsageFactsValidated(c *gin.Context, info *relaycomm
 }
 
 func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskData []byte) map[string]float64 {
+	if a.keepReservation {
+		return nil
+	}
 	var data any
 	if err := common.Unmarshal(taskData, &data); err != nil {
 		data = string(taskData)
@@ -136,10 +141,13 @@ func (a *TaskAdaptor) usageRatios(ctx context.Context, models []string, hook str
 		logger.LogDebug(ctx, "task_plugin subsystem=adaptor event=usage_hook_failed plugin=%q hook=%q reason=result_not_object elapsed_ms=%d", a.plugin.Meta.Key, hook, time.Since(started).Milliseconds())
 		return nil, fmt.Errorf("plugin usage hook must return an object")
 	}
-	_, ratios, err := a.validatedUsageRatios(facts, models...)
+	validated, ratios, err := a.validatedUsageRatios(facts, models...)
 	if err != nil {
 		logger.LogDebug(ctx, "task_plugin subsystem=adaptor event=usage_hook_failed plugin=%q hook=%q reason=invalid_usage elapsed_ms=%d", a.plugin.Meta.Key, hook, time.Since(started).Milliseconds())
 		return nil, err
+	}
+	if len(models) > 0 && billing_setting.ExplicitRatio(models[len(models)-1]) {
+		applyLegacyVideoRatio(a.plugin.Meta.Key, models, validated, ratios)
 	}
 	logger.LogDebug(
 		ctx,
@@ -151,6 +159,23 @@ func (a *TaskAdaptor) usageRatios(ctx context.Context, models []string, hook str
 		time.Since(started).Milliseconds(),
 	)
 	return ratios, nil
+}
+
+func applyLegacyVideoRatio(plugin string, models []string, facts map[string]any, ratios map[string]float64) {
+	switch plugin {
+	case "sora":
+		if size, ok := facts["size"].(string); ok {
+			ratios["size"] = task_pricing_setting.SoraSizeRatio(size)
+		}
+	case "vertex-ai":
+		if resolution, ok := facts["resolution"].(string); ok && strings.EqualFold(resolution, "4k") {
+			model := models[0]
+			if model == "" {
+				model = models[len(models)-1]
+			}
+			ratios["resolution"] = task_pricing_setting.VertexResolutionRatio(model, resolution)
+		}
+	}
 }
 
 // validatedUsageRatios returns the normalized facts in a new map because the

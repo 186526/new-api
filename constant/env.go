@@ -19,6 +19,10 @@ var ErrorLogEnabled bool
 var TaskQueryLimit int
 var TaskTimeoutMinutes int
 var TaskPollMaxFailures = 20
+var PluginMemoryLimitMB = 512
+var PluginConcurrency int
+var PluginMaxParked int
+var PluginIdlePoolSize int
 var TaskPluginProtocolTimeoutSeconds int
 var TaskPluginProtocolTickMilliseconds int
 var TaskPluginProtocolTickJitterMilliseconds int

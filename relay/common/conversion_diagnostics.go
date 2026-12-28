@@ -33,6 +33,9 @@ func (info *RelayInfo) RecordConversionDiagnostics(ctx context.Context, diagnost
 		info.conversionDiagnosticKeys = make(map[conversionDiagnosticKey]struct{})
 	}
 	for _, diagnostic := range diagnostics {
+		if diagnostic.Severity == types.ConversionDiagnosticError {
+			info.conversionHadError = true
+		}
 		key := conversionDiagnosticKey{
 			code:     diagnostic.Code,
 			path:     diagnostic.Path,
@@ -68,4 +71,8 @@ func (info *RelayInfo) ConversionDiagnostics() []types.ConversionDiagnostic {
 
 func (info *RelayInfo) ConversionDiagnosticsTruncated() bool {
 	return info != nil && info.conversionDiagnosticsTruncated
+}
+
+func (info *RelayInfo) HasConversionError() bool {
+	return info != nil && info.conversionHadError
 }

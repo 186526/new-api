@@ -326,20 +326,21 @@ func handleConverseStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, a
 		if requestContextErr := c.Request.Context().Err(); requestContextErr != nil {
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContextErr)
 			info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
-			return nil, nil
+			return claudeInfo.Usage, nil
 		}
 		if ctx.Err() != nil {
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
 			info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceServerTimeout)
-			return nil, nil
+			return claude.FinishFailedStream(streamContext, info, claudeInfo, NewConverseErrorFromAWSError(ctx.Err()))
 		}
 		var apiErr *types.NewAPIError
 		if errors.As(bridgeErr, &apiErr) {
-			return nil, apiErr
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, apiErr)
+			return claude.FinishFailedStream(streamContext, info, claudeInfo, apiErr)
 		}
 		info.StreamStatus.MarkHandlingFailed()
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, bridgeErr)
-		return nil, NewConverseErrorFromAWSError(bridgeErr)
+		return claude.FinishFailedStream(streamContext, info, claudeInfo, NewConverseErrorFromAWSError(bridgeErr))
 	}
 	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
 	if finalErr := claude.HandleStreamFinalResponse(streamContext, info, claudeInfo); finalErr != nil {

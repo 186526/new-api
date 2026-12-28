@@ -838,18 +838,21 @@ func TestPreviewTokenRedactionReturnsStablePolicyErrorWithoutRuleContents(t *tes
 
 func TestGetTokenUsageFollowsTheUserQuotaSwitchAndIPWhitelist(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		allow         bool
-		expired       bool
-		allowIps      string
-		remoteAddr    string
-		wantStatus    int
-		wantUserQuota bool
+		name             string
+		allow            bool
+		expired          bool
+		stale, exhausted bool
+		allowIps         string
+		remoteAddr       string
+		wantStatus       int
+		wantUserQuota    bool
 	}{
 		{name: "switch off", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK},
 		{name: "switch on without IP whitelist", allow: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
 		{name: "switch on with matching IP whitelist", allow: true, allowIps: "198.51.100.1\n203.0.113.0/24", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
-		{name: "expired key with the switch on", allow: true, expired: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
+		{name: "expired key with the switch on", allow: true, expired: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusUnauthorized},
+		{name: "past expiry", stale: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusUnauthorized},
+		{name: "exhausted", exhausted: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK},
 		{name: "switch on from an IP outside the whitelist", allow: true, allowIps: "198.51.100.1", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "switch off from an IP outside the whitelist", allowIps: "198.51.100.1", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "unresolved client IP with a whitelist", allow: true, allowIps: "203.0.113.0/24", remoteAddr: "unresolved", wantStatus: http.StatusForbidden},
@@ -864,6 +867,13 @@ func TestGetTokenUsageFollowsTheUserQuotaSwitchAndIPWhitelist(t *testing.T) {
 			require.NoError(t, db.Create(user).Error)
 			token := seedToken(t, db, user.Id, "usage-token", "usagekey1234")
 			updates := map[string]any{"allow_user_quota_query": tc.allow, "allow_ips": tc.allowIps, "used_quota": 30}
+			if tc.stale {
+				updates["expired_time"] = 1
+			}
+			if tc.exhausted {
+				updates["status"] = common.TokenStatusExhausted
+				updates["remain_quota"] = 0
+			}
 			if tc.expired {
 				updates["status"], updates["expired_time"] = common.TokenStatusExpired, 1
 			}
@@ -893,7 +903,11 @@ func TestGetTokenUsageFollowsTheUserQuotaSwitchAndIPWhitelist(t *testing.T) {
 				fields = append(fields, "user_quota")
 			}
 			assert.Equal(t, fields, slices.Sorted(maps.Keys(response.Data)))
-			assert.JSONEq(t, `100`, string(response.Data["total_available"]))
+			available := "100"
+			if tc.exhausted {
+				available = "0"
+			}
+			assert.JSONEq(t, available, string(response.Data["total_available"]))
 			assert.JSONEq(t, `30`, string(response.Data["total_used"]))
 			if tc.wantUserQuota {
 				assert.JSONEq(t, `{"total_available":12345,"total_used":678}`, string(response.Data["user_quota"]))

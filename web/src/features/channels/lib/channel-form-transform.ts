@@ -48,6 +48,7 @@ export function transformChannelToFormDefaults(
     task_plugin_key: '',
     task_extend_plugin_keys: [] as string[],
     force_format: false,
+    no_charge_empty_failure: false,
     thinking_to_content: false,
     balance_source: 'openai' as 'openai' | 'commandcode',
     proxy: '',
@@ -91,6 +92,7 @@ export function transformChannelToFormDefaults(
         task_plugin_key: parsed.task_plugin_key || '',
         task_extend_plugin_keys: readTaskExtendPluginKeys(channel.type, parsed),
         force_format: parsed.force_format || false,
+        no_charge_empty_failure: parsed.no_charge_empty_failure === true,
         thinking_to_content: parsed.thinking_to_content || false,
         balance_source:
           channel.type === 1 && parsed.balance_source === 'commandcode'

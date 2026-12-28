@@ -22,9 +22,10 @@ type Route struct {
 }
 
 type observation struct {
-	At     int64  `json:"t"`
-	Millis int64  `json:"ms,omitempty"`
-	Reason string `json:"error,omitempty"`
+	TokenMillis float64 `json:"token_ms,omitempty"`
+	At          int64   `json:"t"`
+	Millis      int64   `json:"ms,omitempty"`
+	Reason      string  `json:"error,omitempty"`
 }
 
 type Counts struct {
@@ -33,6 +34,11 @@ type Counts struct {
 }
 
 type Report struct {
+	FirstEWMA  float64 `json:"first_ewma_ms,omitempty"`
+	TokenEWMA  float64 `json:"token_ewma_ms,omitempty"`
+	ErrorEWMA  float64 `json:"error_ewma,omitempty"`
+	Probe      bool    `json:"probe,omitempty"`
+	lastSample int64
 	Route
 	Counts
 	FailureRate float64    `json:"failure_rate"`
@@ -47,6 +53,7 @@ type Report struct {
 }
 
 type history struct {
+	probed   int64
 	bySecond map[int64]Counts
 	recent   []observation
 	updated  int64
@@ -98,11 +105,11 @@ func (h *history) summarize(now time.Time) Report {
 		}
 	}
 	slices.SortStableFunc(recent, func(left, right observation) int { return cmp.Compare(left.At, right.At) })
-	report.evaluate(recent)
+	report.evaluateAt(recent, now)
 	return report
 }
 
-func (report *Report) evaluate(recent []observation) {
+func (report *Report) evaluateAt(recent []observation, now time.Time) {
 	report.Multiplier = 1
 	report.Reasons = []string{}
 	if report.Samples > 0 {
@@ -127,7 +134,7 @@ func (report *Report) evaluate(recent []observation) {
 		slices.Sort(latencies)
 		report.P90Millis = latencies[(9*len(latencies)-1)/10]
 	}
-	if report.Samples < minimumSamples {
+	if report.adjustEWMA(recent, now) || report.Samples < minimumSamples {
 		return
 	}
 	switch {

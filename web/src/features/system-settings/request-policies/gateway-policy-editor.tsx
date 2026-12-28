@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/form'
 
 import { SettingsCard } from '../components/settings-card'
+import { GatewayOperations } from './gateway-operations'
 import { gatewayExample } from './gateway-policy'
 import type { RoutingPolicyFormValues } from './routing-form'
 
@@ -59,6 +60,11 @@ export function GatewayPolicyEditor() {
               heightClassName='h-80'
             />
             <FormMessage />
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Add replay_capture only after every backend is upgraded. Set it to false to pause capture while keeping history and budgeted jobs available.'
+              )}
+            </p>
             <details className='min-w-0 text-sm'>
               <summary className='cursor-pointer'>
                 {t('Example configuration')}
@@ -83,6 +89,7 @@ export function GatewayPolicyEditor() {
           </FormItem>
         )}
       />
+      <GatewayOperations />
     </SettingsCard>
   )
 }

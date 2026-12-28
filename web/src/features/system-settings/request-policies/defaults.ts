@@ -24,7 +24,7 @@ import {
   type ImageCompressionSettings,
 } from './image-compression-settings'
 
-export const redactionDefaults = {
+const redactionDefaults = {
   'redaction_setting.enabled': true,
   'redaction_setting.max_custom_rules_per_key': 10,
   'redaction_setting.allow_response_restore': true,
@@ -43,7 +43,7 @@ const imageCompressionOptions = Object.fromEntries(
   ])
 ) as ImageCompressionOptions
 
-export type RetrySettings = {
+type RetrySettings = {
   RetryTimes: number
   AutomaticRetryStatusCodes: string
 }
@@ -61,7 +61,7 @@ export type HealthSettings = {
     | 'auto_ban_only'
     | 'passive_recovery'
 }
-export type FilteringSettings = Pick<
+type FilteringSettings = Pick<
   SecuritySettings,
   'CheckSensitiveEnabled' | 'CheckSensitiveOnPromptEnabled' | 'SensitiveWords'
 >

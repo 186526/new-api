@@ -25,6 +25,9 @@ func init() {
 
 func ConvertRequest(c *gin.Context, info *relaycommon.RelayInfo, target types.RelayFormat, request any) (*relayconvert.RequestResult, error) {
 	result, err := relayconvert.ConvertRequest(c, info, target, request)
+	if err == nil && result != nil && result.From != result.To {
+		restoreReasoning(c, info, request, result.Value)
+	}
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)
 	}
@@ -33,6 +36,9 @@ func ConvertRequest(c *gin.Context, info *relaycommon.RelayInfo, target types.Re
 
 func ConvertRequestByID(c *gin.Context, info *relaycommon.RelayInfo, converter string, request any) (*relayconvert.RequestResult, error) {
 	result, err := relayconvert.ConvertRequestByID(c, info, converter, request)
+	if err == nil && result != nil && result.From != result.To {
+		restoreReasoning(c, info, request, result.Value)
+	}
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)
 	}
@@ -41,6 +47,9 @@ func ConvertRequestByID(c *gin.Context, info *relaycommon.RelayInfo, converter s
 
 func ConvertRequestVia(c *gin.Context, info *relaycommon.RelayInfo, request any, path ...types.RelayFormat) (*relayconvert.RequestResult, error) {
 	result, err := relayconvert.ConvertRequestVia(c, info, request, path...)
+	if err == nil && result != nil && result.From != result.To {
+		restoreReasoning(c, info, request, result.Value)
+	}
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)
 	}

@@ -171,11 +171,11 @@ describe('server performance summaries', () => {
     expect(screen.queryByText('99.01%')).not.toBeInTheDocument()
   })
 
-  it('shows the server summary and series incident count for model details instead of averaging groups', () => {
+  it('shows the server summary without inferring incidents from hourly rates', () => {
     renderModelDetails()
     expect(screen.getByText('99.01%')).toBeVisible()
     expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
-    expect(screen.getByText('1 incidents in the last 24 hours')).toBeVisible()
+    expect(screen.queryByText(/incidents/i)).not.toBeInTheDocument()
   })
 
   it('feeds the uptime chart from the backend series rather than group averages', async () => {
@@ -202,14 +202,10 @@ describe('server performance summaries', () => {
           {
             date: '2026-09-14T11:00:00Z',
             uptime_pct: 100,
-            incidents: 0,
-            outage_minutes: 0,
           },
           {
             date: '2026-09-14T12:00:00Z',
             uptime_pct: 0,
-            incidents: 1,
-            outage_minutes: 0,
           },
         ]}
       />

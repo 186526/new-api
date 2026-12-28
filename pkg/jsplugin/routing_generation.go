@@ -19,13 +19,16 @@ type RoutingGeneration struct {
 	byModel              map[string]*LoadedPlugin
 	modelPlugins         map[string][]*LoadedPlugin
 	canonicalModelByFold map[string]string
-	byChannelType        map[int]*LoadedPlugin
-	routeIndex           map[string]RouteBinding
+	shared               bool
+	byChannelType        map[int][]*LoadedPlugin
+	routeIndex           map[string][]RouteBinding
 	protocolIndex        map[string][]ProtocolBinding
 	plugins              []*LoadedPlugin
 	routes               []RouteBinding
 	runtime              http.Handler
 	retainCurrent        map[string]struct{}
+	factoryKeys          map[string]struct{}
+	skipped              []SkippedRoute
 }
 
 func (g *RoutingGeneration) Get(key string) (*LoadedPlugin, bool) {
@@ -40,8 +43,22 @@ func (g *RoutingGeneration) GetByChannelType(channelType int) (*LoadedPlugin, bo
 	if g == nil || channelType == 0 || channelType == constant.ChannelTypeTaskPlugin {
 		return nil, false
 	}
-	plugin, ok := g.byChannelType[channelType]
-	return plugin, ok
+	plugins := g.byChannelType[channelType]
+	if len(plugins) != 1 {
+		return nil, false
+	}
+	return plugins[0], true
+}
+
+func (g *RoutingGeneration) PluginsByChannelType(channelType int) []*LoadedPlugin {
+	if g == nil {
+		return nil
+	}
+	return slices.Clone(g.byChannelType[channelType])
+}
+
+func (g *RoutingGeneration) HasChannelPlugin(channelType int, plugin *LoadedPlugin) bool {
+	return g != nil && slices.Contains(g.byChannelType[channelType], plugin)
 }
 
 // GetByModel returns the deterministic effective plugin metadata used for a
@@ -87,19 +104,30 @@ func (g *RoutingGeneration) CanonicalModel(model string) (string, bool) {
 // LookupDeclaredRoute resolves a manifest path declaration. It does not match
 // an incoming concrete URL; runtime matching is delegated to Gin.
 func (g *RoutingGeneration) LookupDeclaredRoute(method, path string) (RouteBinding, bool) {
-	if g == nil {
+	bindings := g.declaredRoutes(method, path)
+	if len(bindings) == 0 {
 		return RouteBinding{}, false
+	}
+	return bindings[0], true
+}
+
+func (g *RoutingGeneration) LookupDeclaredRoutes(method, path string) []RouteBinding {
+	return slices.Clone(g.declaredRoutes(method, path))
+}
+
+func (g *RoutingGeneration) declaredRoutes(method, path string) []RouteBinding {
+	if g == nil {
+		return nil
 	}
 	normalizedMethod, err := normalizeRouteMethod(method)
 	if err != nil {
-		return RouteBinding{}, false
+		return nil
 	}
 	shape, err := routePathShape(path)
 	if err != nil {
-		return RouteBinding{}, false
+		return nil
 	}
-	binding, ok := g.routeIndex[normalizedMethod+" "+shape]
-	return binding, ok
+	return g.routeIndex[normalizedMethod+" "+shape]
 }
 
 func (g *RoutingGeneration) LookupEndpoint(method, path, model string) (ProtocolBinding, bool) {
@@ -182,10 +210,11 @@ func (g *RoutingGeneration) RebuildWithPlugins(plugins []*LoadedPlugin) (*Routin
 		}
 		byKey[plugin.Meta.Key] = plugin
 	}
-	rebuilt, err := buildRoutingGeneration(byKey, nil, g.Number)
+	rebuilt, err := buildRoutingGeneration(byKey, nil, g.Number, g.shared)
 	if err != nil {
 		return nil, err
 	}
+	rebuilt.factoryKeys = cloneStringSet(g.factoryKeys)
 	rebuilt.PublishedAt = g.PublishedAt
 	rebuilt.retainCurrent = cloneStringSet(g.retainCurrent)
 	return rebuilt, nil

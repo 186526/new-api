@@ -20,6 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
 import { Users } from '@/features/users'
+import { claimStatusSchema } from '@/features/users/types'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -28,7 +29,7 @@ const usersSearchSchema = z.object({
   pageSize: z.number().optional().catch(undefined),
   filter: z.string().optional().catch(''),
   status: z
-    .array(z.enum(['-1', '1', '2']))
+    .array(z.enum(['-1', '1', '2', '3', '4']))
     .optional()
     .catch([]),
   role: z
@@ -36,6 +37,9 @@ const usersSearchSchema = z.object({
     .optional()
     .catch([]),
   group: z.array(z.string()).optional().catch([]),
+  template_id: z.number().int().positive().optional().catch(undefined),
+  batch_id: z.number().int().positive().optional().catch(undefined),
+  claim_status: claimStatusSchema.optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/_authenticated/users/')({

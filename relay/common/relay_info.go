@@ -323,6 +323,7 @@ type RelayInfo struct {
 	conversionDiagnostics          []types.ConversionDiagnostic
 	conversionDiagnosticKeys       map[conversionDiagnosticKey]struct{}
 	conversionDiagnosticsTruncated bool
+	conversionHadError             bool
 
 	ThinkingContentInfo
 	TokenCountMeta

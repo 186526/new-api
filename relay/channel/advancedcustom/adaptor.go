@@ -37,6 +37,7 @@ type Adaptor struct {
 	converted bool
 	route     dto.AdvancedCustomRoute
 	converter string
+	provider  *providerAttempt
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
@@ -288,6 +289,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if !a.converted && !a.route.SupportsPassThroughBody() {
 		return nil, errors.New("advanced custom converter routes cannot be used with pass-through request body")
 	}
+	if a.provider != nil {
+		converted, err := a.provider.request(c, info, requestBody)
+		if err != nil {
+			return nil, err
+		}
+		requestBody = converted
+	}
 
 	if info.RelayMode == relayconstant.RelayModeAudioTranscription ||
 		info.RelayMode == relayconstant.RelayModeAudioTranslation ||
@@ -303,6 +311,12 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
 	if err := a.resolve(c, info); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if a.provider != nil && !a.provider.native {
+		if failure := a.provider.response(c, resp, info.IsStream); failure != nil {
+			return nil, failure
+		}
+		defer a.provider.applyTools(info)
 	}
 
 	switch a.converter {
@@ -370,11 +384,11 @@ func (a *Adaptor) resolveForConversion(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
-	if a.resolved {
-		return nil
-	}
-	if info == nil {
+	if info == nil || info.ChannelMeta == nil {
 		return errors.New("missing relay info")
+	}
+	if a.resolved {
+		return a.bindProvider(c, info)
 	}
 	config := info.ChannelOtherSettings.AdvancedCustom
 	if config == nil {
@@ -394,7 +408,7 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 		a.route = route
 		a.converter = route.Converter
 		a.resolved = true
-		return nil
+		return a.bindProvider(c, info)
 	}
 	return fmt.Errorf("advanced custom channel does not support request path %s for model %s", incomingPath, info.OriginModelName)
 }

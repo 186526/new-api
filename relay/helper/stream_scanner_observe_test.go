@@ -3,6 +3,7 @@
 package helper
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,8 +90,21 @@ function responseHook(input) {
 	assert.Equal(t, "data: one\n\n", recorder.Body.String())
 }
 
-// A client that disconnects before the request hook ran leaves the body
-// unreadable, so the observation reports zero facts and still annotates.
+func TestStreamTerminalRespectsRequestCancellation(t *testing.T) {
+	require.NoError(t, hookjs.Load(map[string]string{"chat": `function responseHook(){ return {action:"annotate",note:"should not run"}; }`}))
+	t.Cleanup(func() { require.NoError(t, hookjs.Load(map[string]string{})) })
+	request, _, info := setupStreamTest(t, strings.NewReader(""))
+	ctx, cancel := context.WithCancel(request.Request.Context())
+	request.Request = request.Request.WithContext(ctx)
+	request.Set(hookjs.ContextKeyHookKey, "chat")
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	cancel()
+	observeStreamTerminal(request, info)
+	_, found := request.Get(hookjs.ContextKeyObservation)
+	require.False(t, found)
+}
+
+// A live request with no readable body still supplies zero facts.
 func TestObserveStreamTerminalKeepsZeroFactsWithoutABody(t *testing.T) {
 	require.NoError(t, hookjs.Load(map[string]string{
 		"chat": `

@@ -87,6 +87,7 @@ it('keeps the protocol directory in document order and targets the existing sect
     '#systemone',
     '#moonshot-service',
     '#deepseek-tools',
+    '#files-batches',
     '#mcp',
   ])
   const gemini = within(directory).getByRole('link', { name: /gemini/i })
@@ -189,7 +190,7 @@ it('nests each protocol under its group and each endpoint under its protocol', a
   const directory = within(main).getByRole('navigation', {
     name: 'Protocol navigation',
   })
-  expect(protocolAnchors(directory)).toHaveLength(8)
+  expect(protocolAnchors(directory)).toHaveLength(9)
   expect(
     within(directory).getByText('Gateway and search tools')
   ).toBeInTheDocument()
@@ -271,7 +272,7 @@ it('resets the filter when the anchor names a protocol the filter hides', async 
   const { router } = renderDocs()
 
   const main = await screen.findByRole('main')
-  await user.click(screen.getByRole('button', { name: /^MCP/ }))
+  await user.click(screen.getByRole('button', { name: /^Protocol services/ }))
   expect(
     within(main).queryByRole('region', { name: 'OpenAI Chat Completions' })
   ).not.toBeInTheDocument()
@@ -396,7 +397,13 @@ it('shows the Replay guide above the Hook guide and opens it from the directory'
     within(main).getByRole('heading', { name: 'Turn on snapshots' })
   ).toBeInTheDocument()
   expect(
-    within(main).getByText(/captures 1% of reliable sessions/)
+    within(main).getByText(/sample_percent defaults to 1%/)
+  ).toBeInTheDocument()
+  expect(
+    within(main).getByText(/pause capture while keeping history/)
+  ).toBeInTheDocument()
+  expect(
+    within(main).getByText(/replay store is full or unavailable/)
   ).toBeInTheDocument()
 })
 

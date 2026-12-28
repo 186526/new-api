@@ -26,10 +26,9 @@ import type {
 import { pluginProtocolClaimsSchema } from './plugin-meta-preview'
 import { getPluginWebsite } from './plugin-website'
 
-export const SUPPORTED_INDEX_VERSION = 1
+const SUPPORTED_INDEX_VERSION = 1
 
-/** The gateway only runs task plugins today; other kinds are filtered out. */
-export const SUPPORTED_PLUGIN_KIND = 'task'
+const SUPPORTED_PLUGIN_KINDS = new Set(['task', 'provider', 'request'])
 
 /**
  * Resolves a version's `path` against the index URL it was declared in, so the
@@ -119,7 +118,7 @@ function parseMarketplacePlugin(entry: unknown): MarketplacePlugin | null {
       if (!version || !path) continue
       const kind =
         typeof rawVersion.kind === 'string' ? rawVersion.kind.trim() : ''
-      if (kind && kind !== SUPPORTED_PLUGIN_KIND) continue
+      if (kind && !SUPPORTED_PLUGIN_KINDS.has(kind)) continue
       versions.push({
         version,
         path,

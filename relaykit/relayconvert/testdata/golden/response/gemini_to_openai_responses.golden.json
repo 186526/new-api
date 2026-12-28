@@ -53,7 +53,6 @@
       }
     },
     "prompt_tokens_details": {
-      "cached_tokens": 0,
       "text_tokens": 0,
       "audio_tokens": 0,
       "image_tokens": 0
@@ -67,7 +66,6 @@
     "input_tokens": 10,
     "output_tokens": 7,
     "input_tokens_details": {
-      "cached_tokens": 0,
       "text_tokens": 10,
       "audio_tokens": 0,
       "image_tokens": 0

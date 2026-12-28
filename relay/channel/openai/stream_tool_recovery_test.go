@@ -245,3 +245,33 @@ func TestRepeatedCycleNamesAStuckAnswer(t *testing.T) {
 	assert.Empty(t, repeatedCycle("a short answer that does not repeat"))
 	assert.Empty(t, repeatedCycle(strings.Repeat("ab", 5)))
 }
+
+func TestStreamToolRecoveryTracksLineStateThroughPlainText(t *testing.T) {
+	recovery := &streamToolRecovery{}
+	prefix := chunkFrame(t, "ordinary prose")
+	require.Equal(t, prefix, mustRecover(t, recovery, prefix))
+	inline := chunkFrame(t, `<tool_call>{"name":"Example","arguments":{}}</tool_call>`)
+	require.Equal(t, inline, mustRecover(t, recovery, inline))
+	require.Equal(t, newline, forwardedContent(t, mustRecover(t, recovery, chunkFrame(t, newline+"<tool_"))))
+	require.Empty(t, mustRecover(t, recovery, chunkFrame(t, "call>")))
+	require.Empty(t, mustRecover(t, recovery, chunkFrame(t, `{"name":"Read","arguments":{}}`)))
+	tail := mustRecover(t, recovery, chunkFrame(t, "</tool_call>"))
+	require.Len(t, forwardedCalls(t, tail), 1)
+}
+
+func BenchmarkStreamToolRecovery(b *testing.B) {
+	for label, input := range map[string]string{
+		"plain": `{"id":"chunk-1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{"content":"ordinary text"}}]}`,
+		"tools": `{"id":"chunk-1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{"content":"\n<tool_call>{\"name\":\"Read\",\"arguments\":{}}</tool_call>"}}]}`,
+	} {
+		b.Run(label, func(b *testing.B) {
+			recovery := &streamToolRecovery{}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := recovery.recoverStreamToolDelta(input); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

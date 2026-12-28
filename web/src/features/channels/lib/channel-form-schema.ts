@@ -75,6 +75,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   key_mode: 'append',
   // Channel extra settings
   force_format: false,
+  no_charge_empty_failure: false,
   thinking_to_content: false,
   balance_source: 'openai',
   proxy: '',

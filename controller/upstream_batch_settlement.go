@@ -3,148 +3,86 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/middleware"
 	appmodel "github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/billingexpr"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relay/helper"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/service/batchsettle"
 	"github.com/186526/new-api/service/batchusage"
+	"github.com/186526/new-api/service/gatewaybudget"
 	"github.com/186526/new-api/service/upstreamobject"
 	"github.com/186526/new-api/setting/batch_settlement_setting"
 
 	"github.com/gin-gonic/gin"
 )
 
-// A forwarded POST /v1/batches is answered asynchronously, so the retry loop's
-// billing session cannot stay open for it. The submission is priced from the
-// head of the batch's input file and reserved before the write reaches the
-// upstream; the batch id and the reservation are tracked, and the settlement
-// loop reads the output file once the batch ends. Exactly one consume log is
-// written, when the batch ends.
+// A batch is reserved before POST, then settled by an admin worker.
 type batchSubmission struct {
-	channel *appmodel.Channel
-	info    *relaycommon.RelayInfo
-	body    []byte
+	channel     *appmodel.Channel
+	info        *relaycommon.RelayInfo
+	body        []byte
+	inputFileID string
 }
 
-// batchSettlementTracked says whether the gateway charges a batch itself. A
-// batch is only tracked when Redis keeps the record and the operator left
-// settlement on.
-func batchSettlementTracked() bool {
-	return common.RDB != nil && batch_settlement_setting.Get().SettleEnabled
-}
-
-// The upstream has already accepted the submission. Tracking an unpriced
-// session must never append an error to the response already sent.
-func prechargeBatch(c *gin.Context, submission batchSubmission, wrappedID string) *types.NewAPIError {
-	if submission.info == nil {
-		return nil
-	}
-	service.BindSessionUsage(c, submission.info)
-	if !batchSettlementTracked() {
-		if identity := submission.info.SessionAttribution; identity != nil {
-			trackSessionBatch(identity, submission.channel.Id, wrappedID)
-		}
-		return nil
-	}
-	header, err := submission.inputHeader(c)
-	if err != nil {
-		return types.NewErrorWithStatusCode(
-			fmt.Errorf("the batch input file could not be read for billing: %w", err),
-			types.ErrorCodeReadRequestBodyFailed,
-			http.StatusBadRequest,
-			types.ErrOptionWithSkipRetry(),
-		)
-	}
-	reservationQuota := batchReservationQuota(submission.info, header)
-	record := batchsettle.Record{
-		Session:         submission.info.SessionAttribution,
-		BatchID:         wrappedID,
-		ChannelID:       submission.channel.Id,
-		UserID:          submission.info.UserId,
-		TokenID:         submission.info.TokenId,
-		TokenKey:        submission.info.TokenKey,
-		Group:           submission.info.UsingGroup,
-		Model:           firstModel(header),
-		Endpoint:        header.Endpoint,
-		PrechargedQuota: reservationQuota,
-		CreatedAt:       time.Now(),
-		RequestCount:    header.RequestCount,
-	}
-	if err := batchsettle.Track(c.Request.Context(), record); err != nil {
-		return types.NewError(err, types.ErrorCodeQueryDataError)
-	}
-	if reservationQuota > 0 {
-		if err := appmodel.DecreaseTokenQuota(record.TokenID, record.TokenKey, reservationQuota); err != nil {
-			_ = batchsettle.Remove(c.Request.Context(), record.BatchID)
-			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
-		}
-		appmodel.UpdateUserUsedQuota(record.UserID, reservationQuota)
+// prechargeBatch is retained for submissions with accounting disabled. Only
+// the session tracker needs the accepted identifier in that mode.
+func prechargeBatch(ctx *gin.Context, submission batchSubmission, wrappedID string) *types.NewAPIError {
+	service.BindSessionUsage(ctx, submission.info)
+	if identity := submission.info.SessionAttribution; identity != nil {
+		trackSessionBatch(identity, submission.channel.Id, wrappedID)
 	}
 	return nil
 }
 
-// batchReservationQuota prices the smallest request of every model the input
-// file names, once per request line. A model without a price contributes the
-// operator's per-request default, so a batch is never admitted for nothing.
-// The head is read up to one MiB, so a larger file reserves at least its head.
 func batchReservationQuota(info *relaycommon.RelayInfo, header batchusage.InputHeader) int {
-	perModel := make(map[string]int, len(header.Models))
-	total := 0
-	lines := header.RequestCount
-	if lines <= 0 {
-		lines = 1
+	record, err := priceBatchInput(info, header)
+	if err != nil {
+		return 0
 	}
-	for _, modelName := range header.Models {
-		quota, ok := batchModelOneRequestQuota(info, modelName)
-		if !ok {
-			quota = common.QuotaFromFloat(batch_settlement_setting.Get().PrechargePerRequest)
-		}
-		perModel[modelName] = quota
-		total += quota
-	}
-	if len(header.Models) == 0 {
-		return common.QuotaFromFloat(batch_settlement_setting.Get().PrechargePerRequest) * lines
-	}
-	// The head does not say which model each counted line used, so the lines
-	// beyond the distinct models are charged at the cheapest priced model.
-	cheapest := 0
-	for _, quota := range perModel {
-		if cheapest == 0 || quota < cheapest {
-			cheapest = quota
-		}
-	}
-	if lines > len(perModel) {
-		total += cheapest * (lines - len(perModel))
-	}
-	return total
+	return record.PrechargedQuota
 }
 
-// batchModelOneRequestQuota prices one request of the model with no prompt and
-// no completion, the smallest charge its pricing expression produces.
-func batchModelOneRequestQuota(info *relaycommon.RelayInfo, modelName string) (int, bool) {
-	// The batch envelope is not the request being priced. Keep its headers,
-	// body and any model-specific billing snapshot out of each estimate.
-	estimate := &relaycommon.RelayInfo{
-		OriginModelName: modelName,
-		UsingGroup:      info.UsingGroup,
-		UserGroup:       info.UserGroup,
-		UserId:          info.UserId,
-		UserSetting:     info.UserSetting,
+func priceBatchInput(info *relaycommon.RelayInfo, header batchusage.InputHeader) (batchsettle.Record, error) {
+	fallback, err := batch_settlement_setting.Get().FallbackQuota()
+	if err != nil {
+		return batchsettle.Record{}, err
 	}
-	priceData, err := helper.ModelPriceHelper(&gin.Context{}, estimate, 0, &types.TokenCountMeta{})
-	if err != nil || priceData.FreeModel {
-		return 0, false
+	record := batchsettle.Record{UserID: info.UserId, TokenID: info.TokenId, Session: info.SessionAttribution, Group: info.UsingGroup, Model: firstModel(header), Endpoint: header.Endpoint, RequestCount: header.RequestCount, CreatedAt: time.Now(), Fallback: &fallback, FreeModels: map[string]bool{}}
+	for _, name := range header.Models {
+		estimate := &relaycommon.RelayInfo{OriginModelName: name, UsingGroup: info.UsingGroup, UserGroup: info.UserGroup, UserId: info.UserId, UserSetting: info.UserSetting}
+		price, err := helper.ModelPriceHelper(&gin.Context{Request: &http.Request{Header: http.Header{}}}, estimate, 0, &types.TokenCountMeta{})
+		if err != nil && helper.HasPriceOrRatioEntry(estimate.GetBillingModelName()) {
+			return record, err
+		}
+		amount := price.QuotaToPreConsume
+		snapshot := estimate.TieredBillingSnapshot
+		if price.FreeModel || snapshot != nil && snapshot.EstimatedBillingUnit == billingexpr.BillingUnitRequest && snapshot.EstimatedFixedPrice != nil && *snapshot.EstimatedFixedPrice == 0 {
+			record.FreeModels[name] = true
+		} else if amount == 0 {
+			amount = fallback
+		}
+		count := header.Counts[name]
+		if len(header.Models) == 1 && count == 0 {
+			count = max(1, header.RequestCount)
+		}
+		if amount < 0 || count <= 0 || amount > (common.MaxQuota-record.PrechargedQuota)/count {
+			return record, errors.New("batch reservation exceeds limit")
+		}
+		record.PrechargedQuota += amount * count
 	}
-	return priceData.QuotaToPreConsume, priceData.QuotaToPreConsume > 0
+	return record, nil
 }
 
 func firstModel(header batchusage.InputHeader) string {
@@ -154,69 +92,90 @@ func firstModel(header batchusage.InputHeader) string {
 	return header.Models[0]
 }
 
-// inputHeader fetches the batch input file from the same channel and reads its
-// first request lines.
-func (submission batchSubmission) inputHeader(c *gin.Context) (batchusage.InputHeader, error) {
-	var create struct {
-		InputFileID string `json:"input_file_id"`
+func (submission *batchSubmission) prepare(ctx *gin.Context) (*appmodel.BatchOperation, error) {
+	service.BindSessionUsage(ctx, submission.info)
+	header, err := submission.inputHeader(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if err := common.Unmarshal(submission.body, &create); err != nil || create.InputFileID == "" {
-		return batchusage.InputHeader{}, fmt.Errorf("input_file_id is missing")
+	token, err := appmodel.GetTokenByIds(submission.info.TokenId, submission.info.UserId)
+	if err != nil {
+		return nil, err
 	}
-	answer, apiErr := sendUpstreamProxy(c, submission.channel, http.MethodGet, upstreamObjectPath("files", create.InputFileID, "content"), nil, "")
+	models, err := appmodel.BatchModels(ctx.Request.Context(), submission.channel.Id, submission.info.UsingGroup)
+	if err != nil {
+		return nil, err
+	}
+	limits := token.GetModelLimitsMap()
+	for _, name := range header.Models {
+		if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) || !middleware.TokenModelLimitAllows(models, name) {
+			return nil, errBatchPermission
+		}
+	}
+	scope := service.BatchGatewayScope(ctx, submission.info)
+	if !batch_settlement_setting.Get().SettleEnabled {
+		if scope.Limits != (gatewaybudget.Limits{}) {
+			return nil, gatewaybudget.ErrUnavailable
+		}
+		return nil, nil
+	}
+	record, err := priceBatchInput(submission.info, header)
+	if err != nil {
+		return nil, err
+	}
+	record.ChannelID = submission.channel.Id
+	record.InputFileID = submission.inputFileID
+	if key := ctx.GetHeader("Idempotency-Key"); key != "" {
+		record.OperationID = common.GenerateHMAC(fmt.Sprintf("batch:%d:%d:%s", record.UserID, record.TokenID, key))
+	}
+	return appmodel.ReserveBatch(ctx.Request.Context(), record, scope)
+}
+
+var errBatchPermission = errors.New("batch access denied")
+
+func (submission *batchSubmission) inputHeader(ctx *gin.Context) (batchusage.InputHeader, error) {
+	var envelope map[string]json.RawMessage
+	var fileID, endpoint string
+	if common.Unmarshal(submission.body, &envelope) != nil || common.Unmarshal(envelope["input_file_id"], &fileID) != nil || common.Unmarshal(envelope["endpoint"], &endpoint) != nil || !batchObjectID.MatchString(fileID) {
+		return batchusage.InputHeader{}, errors.New("invalid batch input")
+	}
+	file, err := appmodel.OwnedBatchFile(ctx.Request.Context(), fileID, submission.info.UserId)
+	if err != nil || file.ChannelID != submission.channel.Id {
+		return batchusage.InputHeader{}, errBatchPermission
+	}
+	path := upstreamObjectPath("files", fileID)
+	submission.inputFileID = strings.TrimPrefix(path, "/v1/files/")
+	envelope["input_file_id"], err = common.Marshal(submission.inputFileID)
+	if err != nil {
+		return batchusage.InputHeader{}, err
+	}
+	submission.body, err = common.Marshal(envelope)
+	if err != nil {
+		return batchusage.InputHeader{}, err
+	}
+	answer, apiErr := sendUpstreamProxy(ctx, submission.channel, http.MethodGet, path+"/content", nil, "")
 	if apiErr != nil {
-		return batchusage.InputHeader{}, fmt.Errorf("input file: %s", apiErr.Error())
+		return batchusage.InputHeader{}, apiErr
 	}
 	defer service.CloseResponseBodyGracefully(answer)
 	if answer.StatusCode != http.StatusOK {
 		return batchusage.InputHeader{}, fmt.Errorf("input file answered %d", answer.StatusCode)
 	}
-	return batchusage.Header(io.LimitReader(answer.Body, 1<<20))
+	return batchusage.ValidateInput(answer.Body, endpoint)
 }
 
-// settleTrackedBatch is the loop's record hook: it writes the one consume log
-// of the batch and returns the part of the reservation that has to go back.
-// SettleTrackedBatch is the settlement loop's record hook.
+// Legacy jobs carry no durable wallet receipt. Never replay a possibly
+// partial debit just because the old Redis claim has expired.
 func SettleTrackedBatch(ctx context.Context, record batchsettle.Record, result batchsettle.SettlementResult) error {
-	other := appmodel.NewLogOther()
-	other.SetPublic("batch", map[string]any{
-		"id":                record.BatchID,
-		"passed":            result.Passed,
-		"passes":            result.PassCount,
-		"prompt_tokens":     result.PromptTokens,
-		"completion_tokens": result.CompletionTokens,
-		"precharged_quota":  record.PrechargedQuota,
-		"refunded_quota":    result.RefundQuota,
-		"additional_quota":  result.AdditionalQuota,
-		"unbilled":          result.Unbilled,
-	})
-	if result.RefundQuota > 0 {
-		if err := appmodel.IncreaseTokenQuota(record.TokenID, record.TokenKey, result.RefundQuota); err != nil {
-			return err
-		}
-		appmodel.UpdateUserUsedQuota(record.UserID, -result.RefundQuota)
-	}
-	// The batch is settled from its output, which can cost more than the
-	// reservation made from the input file's head. The part above the
-	// reservation is debited here, where the wallet and the token still name
-	// the caller; a debt is recorded rather than dropped when the wallet falls
-	// short, since the upstream work has already been done.
-	if result.AdditionalQuota > 0 {
-		if err := appmodel.DecreaseUserQuota(record.UserID, result.AdditionalQuota, true); err != nil {
-			return err
-		}
-		if err := appmodel.DecreaseTokenQuota(record.TokenID, record.TokenKey, result.AdditionalQuota); err != nil {
-			service.RecordBatchSessionUsage(record, result)
-			return err
-		}
-		appmodel.UpdateUserUsedQuota(record.UserID, result.AdditionalQuota)
-	}
-	service.RecordBatchSessionUsage(record, result)
-	appmodel.RecordBatchConsumeLog(record, result, other)
-	return nil
+	return appmodel.ReviewLegacyBatch(ctx, record, result)
 }
 
 var errBatchStillRunning = errors.New("batch is still running")
+
+type batchOutput struct {
+	io.ReadCloser
+	completed *int
+}
 
 // FetchBatchOutput is the settlement loop's fetch hook.
 func FetchBatchOutput(ctx context.Context, record batchsettle.Record) (io.ReadCloser, error) {
@@ -229,17 +188,27 @@ func FetchBatchOutput(ctx context.Context, record batchsettle.Record) (io.ReadCl
 	if err != nil {
 		return nil, err
 	}
-	status, outputFileID, err := batchStatus(c, channel, record.BatchID)
+	report, err := batchStatus(c, channel, record.BatchID)
 	if err != nil {
 		return nil, err
 	}
-	switch status {
+	if record.InputFileID != "" && report.InputFileID != "" && record.InputFileID != report.InputFileID {
+		return nil, appmodel.ErrQuotaReviewInvalid
+	}
+	switch report.Status {
 	case "completed", "failed", "expired", "cancelled", "canceled":
 	default:
 		return nil, errBatchStillRunning
 	}
+	if record.RequestCount > 0 && !report.consistent(record.RequestCount) {
+		return nil, appmodel.ErrQuotaReviewInvalid
+	}
+	outputFileID := report.OutputFileID
 	if outputFileID == "" {
-		return io.NopCloser(bytes.NewReader(nil)), nil
+		return batchOutput{ReadCloser: io.NopCloser(bytes.NewReader(nil)), completed: report.Counts.Completed}, nil
+	}
+	if !batchObjectID.MatchString(outputFileID) {
+		return nil, appmodel.ErrQuotaReviewInvalid
 	}
 	answer, apiErr := sendUpstreamProxy(c, channel, http.MethodGet, upstreamObjectPath("files", outputFileID, "content"), nil, "")
 	if apiErr != nil {
@@ -249,27 +218,53 @@ func FetchBatchOutput(ctx context.Context, record batchsettle.Record) (io.ReadCl
 		service.CloseResponseBodyGracefully(answer)
 		return nil, fmt.Errorf("output file answered %d", answer.StatusCode)
 	}
-	return answer.Body, nil
+	return batchOutput{ReadCloser: answer.Body, completed: report.Counts.Completed}, nil
 }
 
-// batchStatus reads the terminal status and output file id of a batch.
-func batchStatus(c *gin.Context, channel *appmodel.Channel, batchID string) (string, string, error) {
+type batchReport struct {
+	Counts struct {
+		Completed *int `json:"completed"`
+		Total     *int `json:"total"`
+		Failed    *int `json:"failed"`
+	} `json:"request_counts"`
+	Status       string `json:"status"`
+	OutputFileID string `json:"output_file_id"`
+	InputFileID  string `json:"input_file_id"`
+}
+
+func (report batchReport) consistent(requests int) bool {
+	counts := report.Counts
+	if counts.Total != nil && *counts.Total != requests {
+		return false
+	}
+	remaining := requests
+	if counts.Failed != nil {
+		if *counts.Failed < 0 || *counts.Failed > requests {
+			return false
+		}
+		remaining -= *counts.Failed
+	}
+	if counts.Completed == nil {
+		return true
+	}
+	if *counts.Completed < 0 || *counts.Completed > remaining {
+		return false
+	}
+	return report.Status != "completed" || counts.Failed == nil || *counts.Completed == remaining
+}
+
+func batchStatus(c *gin.Context, channel *appmodel.Channel, batchID string) (batchReport, error) {
 	answer, apiErr := sendUpstreamProxy(c, channel, http.MethodGet, upstreamObjectPath("batches", batchID), nil, "")
 	if apiErr != nil {
-		return "", "", fmt.Errorf("batch status: %s", apiErr.Error())
+		return batchReport{}, fmt.Errorf("batch status: %s", apiErr.Error())
 	}
 	defer service.CloseResponseBodyGracefully(answer)
 	if answer.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("batch status answered %d", answer.StatusCode)
+		return batchReport{}, fmt.Errorf("batch status answered %d", answer.StatusCode)
 	}
-	var batch struct {
-		Status       string `json:"status"`
-		OutputFileID string `json:"output_file_id"`
-	}
-	if err := common.DecodeJson(answer.Body, &batch); err != nil {
-		return "", "", err
-	}
-	return batch.Status, batch.OutputFileID, nil
+	var report batchReport
+	err := common.DecodeJson(io.LimitReader(answer.Body, 8<<20), &report)
+	return report, err
 }
 
 // upstreamObjectPath is the channel-relative path of one object, with the

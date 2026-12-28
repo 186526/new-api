@@ -26,6 +26,8 @@ import { Switch } from '@/components/ui/switch'
 import { useUpdateOptions } from '../auth/use-update-options'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
+import { BatchPriceField } from './batch-price'
+import { useBatchPrice } from './use-batch-price'
 
 export type GatewayCacheValues = {
   'cache_setting.auto_inject': boolean
@@ -128,6 +130,7 @@ export function GatewayCacheSection(props: {
 }) {
   const { t } = useTranslation()
   const updateOptions = useUpdateOptions()
+  const price = useBatchPrice()
   const [values, setValues] = useState(props.defaultValues)
   // The options arrive after the first render, so the form takes the stored
   // values when they load while keeping whatever the administrator edited.
@@ -147,16 +150,22 @@ export function GatewayCacheSection(props: {
     [values, props.defaultValues]
   )
 
-  async function save() {
-    if (changed.length === 0) {
+  function save() {
+    if (changed.length === 0 && price.changes.length === 0) {
       toast.info(t('No changes to save'))
       return
     }
     // One batch, so a later key failing leaves no partial save behind and the
     // server validates the group as one set.
-    await updateOptions.mutateAsync({
-      options: changed.map((key) => ({ key, value: values[key] })),
-    })
+    updateOptions.mutate(
+      {
+        options: [
+          ...changed.map((key) => ({ key, value: values[key] })),
+          ...price.changes,
+        ],
+      },
+      { onSuccess: price.reset }
+    )
   }
 
   return (
@@ -169,7 +178,9 @@ export function GatewayCacheSection(props: {
       <SettingsPageFormActions
         onSave={() => void save()}
         isSaving={updateOptions.isPending}
-        isSaveDisabled={changed.length === 0}
+        isSaveDisabled={
+          (changed.length === 0 && price.changes.length === 0) || !price.valid
+        }
       />
       <div className='grid gap-2'>
         {(['cache_setting.max_breakpoints'] as const).map((key) => (
@@ -209,24 +220,7 @@ export function GatewayCacheSection(props: {
             />
           </label>
         ))}
-        <label className='flex items-center justify-between gap-4'>
-          <span className='text-sm'>{t('Batch precharge per request')}</span>
-          <Input
-            type='number'
-            min={0}
-            step='0.001'
-            className='w-32'
-            value={values['batch_settlement_setting.precharge_per_request']}
-            onChange={(event) =>
-              setValues((current) => ({
-                ...current,
-                'batch_settlement_setting.precharge_per_request': numberOrZero(
-                  event.target.value
-                ),
-              }))
-            }
-          />
-        </label>
+        <BatchPriceField price={price} disabled={updateOptions.isPending} />
         {toggles.map((key) => (
           <label key={key} className='flex items-center justify-between gap-4'>
             <span className='flex flex-col'>

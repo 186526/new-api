@@ -157,9 +157,7 @@ export const CONTENT_LAYOUT_VALUES: ReadonlySet<ContentLayout> = new Set([
  * Presets without a font override use the browser's sans-serif. Public
  * Sans is reserved for an explicit user choice.
  */
-export const PRESET_DEFAULT_FONT: Partial<
-  Record<ThemePreset, ResolvedThemeFont>
-> = {
+const PRESET_DEFAULT_FONT: Partial<Record<ThemePreset, ResolvedThemeFont>> = {
   anthropic: 'serif',
 }
 

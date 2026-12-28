@@ -18,12 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleHelp, Upload } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import {
@@ -45,6 +46,8 @@ import { PluginDetailSheet } from './components/plugin-detail-sheet'
 import { PluginsTable } from './components/plugins-table'
 import { UploadDialog } from './components/upload-dialog'
 import type { TaskPluginListItem } from './types'
+
+const ExtensionsPanel = lazy(() => import('./components/extensions-panel'))
 
 export function TaskPlugins() {
   const { t } = useTranslation()
@@ -143,6 +146,9 @@ export function TaskPlugins() {
             <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
               <TabsTrigger value='installed'>{t('Installed')}</TabsTrigger>
               <TabsTrigger value='marketplace'>{t('Marketplace')}</TabsTrigger>
+              <TabsTrigger value='instances'>
+                {t('Plugin instances')}
+              </TabsTrigger>
             </TabsList>
             <TabsContent value='installed' className='min-h-0 flex-1'>
               <PluginsTable
@@ -152,6 +158,11 @@ export function TaskPlugins() {
             </TabsContent>
             <TabsContent value='marketplace' className='min-h-0 flex-1'>
               <MarketplacePanel />
+            </TabsContent>
+            <TabsContent value='instances' className='min-h-0 flex-1'>
+              <Suspense fallback={<LoadingState />}>
+                <ExtensionsPanel />
+              </Suspense>
             </TabsContent>
           </Tabs>
         </SectionPageLayout.Content>

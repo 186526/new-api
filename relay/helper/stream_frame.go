@@ -3,6 +3,7 @@ package helper
 import (
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service/upstreamhealth"
 	"github.com/gin-gonic/gin"
 )
 
@@ -12,7 +13,13 @@ func WriteStreamFrame(c *gin.Context, payload string) error {
 	if err := common.WriteEventData(c.Writer, payload); err != nil {
 		return err
 	}
-	return FlushWriter(c)
+	if err := FlushWriter(c); err != nil {
+		return err
+	}
+	if status := responseStreamStatus(c); status != nil && !status.OutputDelivered() && upstreamhealth.FrameHasOutput(payload) {
+		status.MarkOutputDelivered()
+	}
+	return nil
 }
 
 // StreamWriteError leaves cancellation to the channel's settlement path. A

@@ -11,6 +11,7 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/internal/replaytest"
 	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/service/replay"
 	"github.com/186526/new-api/setting/gatewaypolicy"
@@ -22,6 +23,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func probePairRedis(t *testing.T, identity string) string {
+	t.Helper()
+	instance := miniredis.RunT(t)
+	replaytest.SetArchiveInfo(instance, identity)
+	return instance.Addr()
+}
+
 func probePairDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -31,7 +39,7 @@ func probePairDB(t *testing.T) *gorm.DB {
 	sql.SetMaxOpenConns(1)
 	previousDB, originalPolicy := model.DB, gatewaypolicy.Get()
 	previousRedis, enabled := common.RDB, common.RedisEnabled
-	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	client := redis.NewClient(&redis.Options{Addr: probePairRedis(t, "primary")})
 	t.Cleanup(func() {
 		model.DB = previousDB
 		gatewaypolicy.Publish(originalPolicy)
@@ -43,6 +51,9 @@ func probePairDB(t *testing.T) *gorm.DB {
 	policy.ShadowQuota = 1_000_000
 	gatewaypolicy.Publish(policy)
 	common.RDB, common.RedisEnabled = client, true
+	t.Setenv("REPLAY_REDIS_CONN_STRING", "redis://"+probePairRedis(t, "replay"))
+	t.Cleanup(replay.StartStorage())
+	require.True(t, replay.StorageAvailable())
 	model.DB = db
 	require.NoError(t, db.AutoMigrate(&model.Channel{}))
 	return db

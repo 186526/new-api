@@ -41,16 +41,14 @@ export {
   parseDocumentJson,
   type SystemOneJsonObject,
 } from './json'
-export { emptyQuestion, visualModelProblems } from './model-edit'
+export { visualModelProblems } from './model-edit'
 export {
   SYSTEM_ONE_QUESTION_TYPES,
   type SystemOneChoiceOption,
   type SystemOneQuestion,
   type SystemOneQuestionType,
-  type SystemOneState,
   type SystemOneVisualAsset,
   type SystemOneVisualModel,
-  type VisualConversion,
 } from './model'
 export {
   parseAnswered,

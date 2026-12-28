@@ -29,6 +29,7 @@ import { Field, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
 import { useUpdateOption } from '../hooks/use-update-option'
+import { TaskRatioDialog } from './task-ratios'
 
 const OPTION_KEY = 'tool_price_setting.prices'
 
@@ -284,6 +285,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
 
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex flex-wrap items-center gap-2'>
+          <TaskRatioDialog />
           {editMode === 'visual' ? (
             <>
               <Button variant='outline' size='sm' onClick={addRow}>

@@ -88,7 +88,8 @@ func TestGatewayObservationSuccessAndIsolation(t *testing.T) {
 		}
 		CompleteGatewayRequest(c, info, turn.success)
 		finish()
-		saved, err := replay.Load(c.Request.Context(), doc.Get("replay_id").String())
+		require.False(t, doc.Get("replay_id").Exists())
+		saved, err := replay.Load(c.Request.Context(), gjson.Get(other.JSONString(), "admin_info.replay_id").String())
 		require.NoError(t, err)
 		require.False(t, saved.MetadataOnly)
 		require.Len(t, saved.Attempts, 1)
@@ -118,13 +119,14 @@ func TestGatewayObservationSamplesSemanticFailureBeforeSettlement(t *testing.T) 
 	appendGatewayDiagnostics(ctx, info, other, false)
 	admin := gjson.Parse(other.JSONString()).Get("admin_info")
 	require.Equal(t, "resolved", admin.Get("virtual_model.model").String())
-	id := admin.Get("replay_id").String()
-	require.NotEmpty(t, id)
+	require.False(t, admin.Get("replay_id").Exists())
 	health := HealthObservation{Context: ctx, Attempt: attempt, ChannelID: 7, Protocol: types.RelayFormatClaude}
 	health.Finish(info, nil)
 	CompleteGatewayRequest(ctx, info, true)
 	require.False(t, observation(ctx).complete)
 	finish()
+	id := gjson.Get(other.JSONString(), "admin_info.replay_id").String()
+	require.NotEmpty(t, id)
 	snapshot, err := replay.Load(ctx.Request.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, "demo", snapshot.Model)
@@ -150,5 +152,45 @@ func TestGatewayObservationMetadataOnly(t *testing.T) {
 	for _, attempt := range snapshot.Attempts {
 		require.Empty(t, attempt.Converted)
 		require.Empty(t, attempt.Outbound)
+	}
+}
+
+func TestGatewayCaptureReasons(t *testing.T) {
+	start := gatewayObservationFixture(t)
+	for _, tc := range []struct {
+		name                                     string
+		warning, severe, complete, capture, want bool
+	}{
+		{"warning", true, false, true, true, false},
+		{"no completion", false, false, false, true, false},
+		{"error after cap", true, true, true, true, true},
+		{"disabled", true, true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := gatewaypolicy.Get()
+			policy.SamplePercent = 0
+			policy.ReplayCapture = &tc.capture
+			gatewaypolicy.Publish(policy)
+			ctx, finish := start(false)
+			info := observeAttempt(t, ctx, "demo", `{"model":"demo"}`)
+			if tc.warning {
+				for index := 0; index < 33; index++ {
+					info.RecordConversionDiagnostics(ctx, []types.ConversionDiagnostic{{Code: strings.Repeat("w", index+1), Severity: types.ConversionDiagnosticWarning}})
+				}
+			}
+			if tc.severe {
+				info.RecordConversionDiagnostics(ctx, []types.ConversionDiagnostic{{Code: "failure", Severity: types.ConversionDiagnosticError}})
+			}
+			other := model.NewLogOther()
+			appendGatewayDiagnostics(ctx, info, other, false)
+			if tc.complete {
+				CompleteGatewayRequest(ctx, info, true)
+			}
+			finish()
+			finish()
+			_, err := replay.Load(ctx.Request.Context(), observation(ctx).snapshot.ID)
+			require.Equal(t, tc.want, err == nil)
+			require.Equal(t, tc.want, gjson.Get(other.JSONString(), "admin_info.replay_id").Exists())
+		})
 	}
 }

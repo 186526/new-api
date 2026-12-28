@@ -100,13 +100,17 @@ func (r *Registry) prepareGeneration(
 		err           error
 	)
 	if tolerateConflicts {
-		generation, routingErrors, err = buildRoutingGenerationAdmitting(factory, override, number, current, retainCurrent)
+		generation, routingErrors, err = r.buildRoutingGenerationAdmitting(factory, override, number, current, retainCurrent)
 	} else {
-		generation, err = buildRoutingGeneration(factory, override, number)
+		generation, err = buildRoutingGeneration(factory, override, number, r.shared)
 		routingErrors = make(map[string]string)
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	generation.factoryKeys = pluginMapKeys(r.factory)
+	for key := range factory {
+		generation.factoryKeys[key] = struct{}{}
 	}
 	if r.preparer != nil {
 		prepared, prepareErr := r.preparer(generation, current)
@@ -137,6 +141,13 @@ func (r *Registry) publishGeneration(
 	}
 	r.routingErrors = routingErrors
 	r.activeOverride = activeOverride
+	// Every caller updated the layers before publishing.
+	var switchedOff *map[string]*LoadedPlugin
+	if !r.masterEnabled.Load() {
+		plugins := effectivePlugins(filterDisabledFactory(r.factory, r.disabledFactory), r.override)
+		switchedOff = &plugins
+	}
+	r.switchedOff.Store(switchedOff)
 	r.lastRebuildErr = ""
 	status := "success"
 	if len(routingErrors) > 0 {

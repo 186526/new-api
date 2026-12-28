@@ -119,8 +119,8 @@ func StripCarrierFromRequest(c *gin.Context) bool {
 	return true
 }
 
-// stripCarriersFromBody removes gateway carriers from a Chat, Responses or
-// Claude request body. A carrier is recognised by the envelope prefix only, so
+// stripCarriersFromBody removes gateway carriers from a Chat, Responses,
+// Gemini or Claude request body. A carrier is recognised by the envelope prefix only, so
 // a value the client or the upstream wrote is never touched.
 func stripCarriersFromBody(body []byte) ([]byte, bool) {
 	var document map[string]json.RawMessage
@@ -128,7 +128,7 @@ func stripCarriersFromBody(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	changed := false
-	for _, member := range []string{"messages", "input"} {
+	for _, member := range []string{"messages", "input", "contents"} {
 		raw, ok := document[member]
 		if !ok || !bytes.Contains(raw, []byte(dto.GatewayEnvelopePrefix)) {
 			continue
@@ -221,6 +221,12 @@ func stripCarrierItem(item json.RawMessage) (json.RawMessage, bool) {
 			changed = true
 		}
 	}
+	if parts, ok := fields["parts"]; ok && bytes.Contains(parts, []byte(dto.GatewayEnvelopePrefix)) {
+		if stripped, partsChanged := stripGeminiParts(parts); partsChanged {
+			fields["parts"] = stripped
+			changed = true
+		}
+	}
 	if !changed {
 		return item, false
 	}
@@ -229,6 +235,26 @@ func stripCarrierItem(item json.RawMessage) (json.RawMessage, bool) {
 		return item, false
 	}
 	return rewritten, true
+}
+
+func stripGeminiParts(raw json.RawMessage) (json.RawMessage, bool) {
+	var parts []map[string]json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		return raw, false
+	}
+	changed := false
+	for _, part := range parts {
+		var signature string
+		if json.Unmarshal(part["thoughtSignature"], &signature) == nil && strings.HasPrefix(signature, dto.GatewayEnvelopePrefix) {
+			delete(part, "thoughtSignature")
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	updated, err := json.Marshal(parts)
+	return updated, err == nil
 }
 
 // stripCarrierParts removes redacted_thinking blocks whose data is a gateway

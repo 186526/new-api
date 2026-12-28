@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/internal/replaytest"
 	"github.com/186526/new-api/pkg/hookjs"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
@@ -44,13 +45,21 @@ func TestGatewayObservationAfterChannelScript(t *testing.T) {
 	installObservationScript(t)
 	previous, secret := gatewaypolicy.Get(), common.CryptoSecret
 	originalDB, enabled := common.RDB, common.RedisEnabled
-	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	primary, archive := miniredis.RunT(t), miniredis.RunT(t)
+	for _, instance := range []*miniredis.Miniredis{primary, archive} {
+		identity := common.GetUUID()
+		replaytest.SetArchiveInfo(instance, identity)
+	}
+	client := redis.NewClient(&redis.Options{Addr: primary.Addr()})
 	t.Cleanup(func() {
 		gatewaypolicy.Publish(previous)
 		common.CryptoSecret, common.RDB, common.RedisEnabled = secret, originalDB, enabled
 		require.NoError(t, client.Close())
 	})
 	common.CryptoSecret, common.RDB, common.RedisEnabled = common.GetUUID(), client, true
+	t.Setenv("REPLAY_REDIS_CONN_STRING", "redis://"+archive.Addr())
+	t.Cleanup(replay.StartStorage())
+	require.True(t, replay.StorageAvailable())
 	policy := gatewaypolicy.Defaults()
 	policy.SamplePercent = 100
 	gatewaypolicy.Publish(policy)

@@ -12,6 +12,7 @@ import (
 	openaichannel "github.com/186526/new-api/relay/channel/openai"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relay/requestplugin"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
@@ -86,9 +87,9 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 // fields; otherwise the converter reads the request as parsed.
 func prepareResponsesRequestBody(c *gin.Context, info *relaycommon.RelayInfo, request any) (*dto.OpenAIResponsesRequest, bool, *types.NewAPIError) {
 	paramOverrideApplied := false
-	if chatRequest, ok := request.(*dto.GeneralOpenAIRequest); ok && chatRequestNeedsResponsesRoundTrip(chatRequest, info) {
+	if chatRequest, ok := request.(*dto.GeneralOpenAIRequest); ok && (chatRequestNeedsResponsesRoundTrip(chatRequest, info) || requestplugin.Active(c)) {
 		var apiErr *types.NewAPIError
-		request, paramOverrideApplied, apiErr = prepareChatOverride(chatRequest, info)
+		request, paramOverrideApplied, apiErr = prepareChatAttempt(c, chatRequest, info)
 		if apiErr != nil {
 			return nil, false, apiErr
 		}
@@ -106,7 +107,11 @@ func prepareResponsesRequestBody(c *gin.Context, info *relaycommon.RelayInfo, re
 }
 
 func prepareChatOverride(chatRequest *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, bool, *types.NewAPIError) {
-	if temperature, eligible := chatTemperatureOverride(chatRequest, info); eligible {
+	return prepareChatAttempt(nil, chatRequest, info)
+}
+
+func prepareChatAttempt(c *gin.Context, chatRequest *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, bool, *types.NewAPIError) {
+	if temperature, eligible := chatTemperatureOverride(chatRequest, info); eligible && !requestplugin.Active(c) {
 		// The override runner also updates header and audit state. With no
 		// conditions or reasoning inputs, an empty object has the same effects.
 		if _, err := relaycommon.ApplyParamOverrideWithRelayInfo([]byte("{}"), info); err != nil {
@@ -127,6 +132,10 @@ func prepareChatOverride(chatRequest *dto.GeneralOpenAIRequest, info *relaycommo
 		return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
+	chatJSON, refusal := requestplugin.Outbound(c, info, chatJSON)
+	if refusal != nil {
+		return nil, false, refusal
+	}
 	if len(info.ParamOverride) > 0 {
 		chatJSON, err = relaycommon.ApplyParamOverrideWithRelayInfo(chatJSON, info)
 		if err != nil {

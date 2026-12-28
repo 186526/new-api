@@ -26,6 +26,8 @@ var (
 )
 
 func init() {
+	registerBatchMetrics()
+	registry.MustRegister(rollingReview)
 	registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -42,6 +44,7 @@ func init() {
 		upstreamCreditsResetTimestamp, upstreamCreditsRefreshTimestamp,
 		upstreamQuotaRemainingRatio, upstreamQuotaResetTimestamp, upstreamQuotaRefreshTimestamp,
 		newPriceCollector(), newCacheCollector(), redisCacheCollector{},
+		replayEvents, replayUsage, replayLimit, replayCount, replayReserved,
 		imageLimitRejectionsTotal,
 		moonshotServiceRequestsTotal,
 	)

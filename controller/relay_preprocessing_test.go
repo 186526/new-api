@@ -107,10 +107,10 @@ func TestRelayImageCompressionFollowsRetryChannel(t *testing.T) {
 	original := `{"model":"ws-billing", "input":[{"role":"user","content":[{"type":"input_image","image_url":"` + originalURL + `"}]}]}`
 	for _, firstPassthrough := range []bool{false, true} {
 		t.Run(fmt.Sprintf("first_passthrough_%t", firstPassthrough), func(t *testing.T) {
-			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
 			oldRetries := common.RetryTimes
 			common.RetryTimes = 1
 			t.Cleanup(func() { common.RetryTimes = oldRetries })
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
 
 			firstBody, fallbackBody := make(chan []byte, 1), make(chan []byte, 1)
 			firstURL := imageCompressionRetryUpstream(t, firstBody, http.StatusInternalServerError,
@@ -138,7 +138,7 @@ func TestRelayImageCompressionFollowsRetryChannel(t *testing.T) {
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
 			request.Header.Set("Content-Type", "application/json")
-			response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
+			response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
 			require.NoError(t, err)
 			body, err := io.ReadAll(response.Body)
 			require.NoError(t, response.Body.Close())

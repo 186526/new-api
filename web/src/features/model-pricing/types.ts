@@ -55,7 +55,7 @@ export type LegacyBillingDetails = {
   request_rules?: { condition: string; multiplier: number }[]
 }
 
-export type ModelPricingDescription = {
+type ModelPricingDescription = {
   billing_details?: LegacyBillingDetails
   effective: PricingValues
   cache_write_mode?: CacheWriteMode

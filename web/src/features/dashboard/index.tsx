@@ -21,7 +21,9 @@ import { Eye, EyeOff } from 'lucide-react'
 import { useState, useCallback, useMemo, lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { FadeIn } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -83,6 +85,10 @@ const LazyLogStatCards = lazy(() =>
   import('./components/models/log-stat-cards').then((m) => ({
     default: m.LogStatCards,
   }))
+)
+
+const LazyPromptCachePanel = lazy(
+  () => import('./components/prompt-cache/prompt-cache-panel')
 )
 
 const LazyModelCharts = lazy(() =>
@@ -271,6 +277,19 @@ export function Dashboard() {
   const modelActions =
     activeSection === 'models' ? (
       <>
+        <Dialog
+          trigger={
+            <Button variant='outline' size='sm'>
+              {t('Prompt Cache')}
+            </Button>
+          }
+          title={t('Prompt Cache')}
+          contentClassName='sm:max-w-6xl'
+        >
+          <Suspense fallback={<LoadingState />}>
+            <LazyPromptCachePanel />
+          </Suspense>
+        </Dialog>
         <ModelsChartPreferences
           preferences={chartPreferences}
           onPreferencesChange={handleChartPreferencesChange}

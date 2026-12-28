@@ -40,11 +40,16 @@ func ParseRequest(body []byte) (Request, *Error) {
 	if !utf8.Valid(body) || !json.Valid(body) {
 		return Request{}, &Error{ParseError, "Parse error"}
 	}
-	var request Request
-	if err := json.Unmarshal(body, &request); err != nil || !validID(request.ID) {
+	// Struct decoding matches keys case-insensitively. JSON-RPC reserves
+	// lowercase field names and separates requests from responses.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || !validID(fields["id"]) {
 		return Request{}, &Error{InvalidRequest, "Invalid Request"}
 	}
-	if request.Version != jsonRPCVersion || request.Method == "" {
+	request := Request{ID: fields["id"], Params: fields["params"]}
+	if fields["result"] != nil || fields["error"] != nil ||
+		json.Unmarshal(fields["jsonrpc"], &request.Version) != nil || request.Version != jsonRPCVersion ||
+		json.Unmarshal(fields["method"], &request.Method) != nil || request.Method == "" {
 		return request, &Error{InvalidRequest, "Invalid Request"}
 	}
 	return request, nil

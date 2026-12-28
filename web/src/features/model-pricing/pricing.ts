@@ -44,7 +44,6 @@ export { PRICING_KEYS }
 export type {
   CacheWriteMode,
   LegacyBillingDetails,
-  PricingKey,
   PricingOptions,
   PricingValues,
 }
@@ -114,7 +113,7 @@ export function modelPricingDisplay(
   }
 }
 
-export const pricingFieldMap = {
+const pricingFieldMap = {
   price: 'ModelPrice',
   ratio: 'ModelRatio',
   completionRatio: 'CompletionRatio',
@@ -141,7 +140,7 @@ export function pricingOptions(
   ) as PricingOptions
 }
 
-export function pricingRows(options: PricingOptions): ModelPricingSnapshot[] {
+function pricingRows(options: PricingOptions): ModelPricingSnapshot[] {
   return buildModelSnapshots({
     modelPrice: options.ModelPrice,
     modelRatio: options.ModelRatio,

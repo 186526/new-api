@@ -117,6 +117,7 @@ type claudeToolBlock struct {
 // independent, dense index space used by Chat Completions tool_calls. Text and
 // thinking blocks therefore do not create holes in the downstream tool array.
 type ClaudeToChatStreamState struct {
+	reasoning               streamReasoning
 	usage                   *dto.Usage
 	openTools               map[int]*claudeToolBlock
 	toolBytes               int
@@ -153,6 +154,7 @@ func (s *ClaudeToChatStreamState) ConvertChunk(claudeResponse *dto.ClaudeRespons
 		s.blockTypeByContentBlock = make(map[int]string)
 	}
 
+	s.reasoning.observe(claudeResponse)
 	converted := *claudeResponse
 	switch claudeResponse.Type {
 	case "error":
@@ -241,6 +243,7 @@ func (s *ClaudeToChatStreamState) ConvertChunk(claudeResponse *dto.ClaudeRespons
 				if tool.arguments.Len() > 0 && !sharedopenai.IsToolArgumentObject(tool.arguments.String()) {
 					s.invalidTool = true
 				}
+				s.reasoning.rememberTool(tool)
 				s.toolBytes -= tool.arguments.Len()
 				delete(s.openTools, index)
 			}

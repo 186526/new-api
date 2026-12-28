@@ -16,18 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { lazy, Suspense, useEffect, useRef } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  type ReactNode,
+  type AriaAttributes,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
 import { isMonacoFacadeEnabled } from './monaco-test-mode'
 
-export type MonacoEditorLanguage = 'javascript' | 'json' | 'typescript'
+type MonacoEditorLanguage = 'javascript' | 'json' | 'typescript'
 
 export type HookScope = 'global' | 'user'
 
-export type MonacoEditorMarker = {
+type MonacoEditorMarker = {
   line: number
   message: string
 }
@@ -44,6 +51,14 @@ export type MonacoEditorProps = {
   language?: MonacoEditorLanguage
   readOnly?: boolean
   onChange?: (value: string) => void
+  onBlur?: () => void
+  onCursorChange?: (position: { line: number; column: number }) => void
+  placeholder?: string
+  ariaInvalid?: AriaAttributes['aria-invalid']
+  ariaDescribedBy?: string
+  /** The caller can provide an editable field during lazy loading. */
+  fallback?: ReactNode
+  escapeNewlines?: boolean
   hookScope?: HookScope
   errorLine?: number
   onMount?: (editor: MonacoEditorHandle) => void
@@ -129,21 +144,26 @@ export function MonacoEditor(props: MonacoEditorProps) {
   const onMountRef = useRef(props.onMount)
   onMountRef.current = props.onMount
   useEffect(() => {
-    if (isMonacoFacadeEnabled()) {
+    if (isMonacoFacadeEnabled() && props.fallback === undefined) {
       onMountRef.current?.(testHandle)
     }
-  }, [])
+  }, [props.fallback])
   if (isMonacoFacadeEnabled()) {
+    if (props.fallback !== undefined) return props.fallback
     return <MonacoEditorFacade {...props} />
   }
 
   return (
     <Suspense
       fallback={
-        <MonacoLoadingPlaceholder
-          className={props.className}
-          minHeight={props.height ?? props.minHeight}
-        />
+        props.fallback !== undefined ? (
+          props.fallback
+        ) : (
+          <MonacoLoadingPlaceholder
+            className={props.className}
+            minHeight={props.height ?? props.minHeight}
+          />
+        )
       }
     >
       <MonacoImpl {...props} />

@@ -3,7 +3,6 @@ package replay
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -84,21 +83,35 @@ func (cache *memoryStore) summaries() map[string][]byte {
 func expiryScore() string { return strconv.FormatInt(time.Now().Add(-retention).Unix(), 10) }
 
 func summaries(ctx context.Context, limit int) (map[string][]byte, error) {
-	items := snapshots.summaries()
-	client := shared()
-	if client == nil {
-		return items, nil
+	if localOnly() {
+		return snapshots.summaries(), nil
 	}
-	remote, err := sharedSummaries(ctx, client, limit)
-	if err != nil && len(items) == 0 {
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	items := make(map[string][]byte, limit)
+	available := false
+	for _, source := range []*redis.Client{StorageClient(), legacyClient()} {
+		if source == nil {
+			continue
+		}
+		remote, err := sharedSummaries(ctx, source, limit)
+		if err == nil {
+			available = true
+			for id, value := range remote {
+				if _, ok := items[id]; !ok {
+					items[id] = value
+				}
+			}
+		}
 	}
-	maps.Copy(items, remote)
+	if !available {
+		return nil, ErrStorage
+	}
 	return items, nil
 }
 
 func sharedSummaries(ctx context.Context, client *redis.Client, limit int) (map[string][]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	ids, err := client.ZRevRangeByScore(ctx, indexKey, &redis.ZRangeBy{Min: "(" + expiryScore(), Max: "+inf", Count: int64(limit)}).Result()
 	if err != nil || len(ids) == 0 {
@@ -108,13 +121,21 @@ func sharedSummaries(ctx context.Context, client *redis.Client, limit int) (map[
 	for index, id := range ids {
 		keys[index] = prefix + "meta:" + id
 	}
-	raw, err := client.MGet(ctx, keys...).Result()
+	known := make([]*redis.IntCmd, len(ids))
+	var metadata *redis.SliceCmd
+	_, err = client.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+		metadata = pipe.MGet(ctx, keys...)
+		for index, id := range ids {
+			known[index] = pipe.Exists(ctx, prefix+"snapshot:"+id)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	items := make(map[string][]byte, len(ids))
-	for index, value := range raw {
-		if data, ok := value.(string); ok {
+	for index, value := range metadata.Val() {
+		if data, ok := value.(string); ok && known[index].Val() == 1 {
 			items[ids[index]] = []byte(data)
 		}
 	}

@@ -17,9 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { AdminHookScriptsDefaults } from './components/admin-hook-scripts-section'
+import {
+  USER_HOOK_SETTINGS_DEFAULTS,
+  type UserHookSettingsDefaults,
+} from './user-hook-settings-defaults'
 
-export type AdminHookSettings = AdminHookScriptsDefaults
+export type AdminHookSettings = AdminHookScriptsDefaults &
+  UserHookSettingsDefaults
 
 export const defaultAdminHookSettings: AdminHookSettings = {
   'global.hookjs': '{}',
+  ...USER_HOOK_SETTINGS_DEFAULTS,
 }

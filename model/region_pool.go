@@ -300,8 +300,7 @@ func regionSubjectSet(key string) ([][2]string, error) {
 // regionPoolSubjects unions the active and dirty sets: a subject that only
 // holds a lease has no spend to report but still counts towards the region's
 // available and outstanding totals.
-func regionPoolSubjects(region string) ([][2]string, error) {
-	ctx := context.Background()
+func regionPoolSubjects(ctx context.Context, region string) ([][2]string, error) {
 	active, err := common.RDB.SMembers(ctx, regionActiveKey(region)).Result()
 	if err != nil {
 		return nil, err
@@ -663,6 +662,11 @@ func GrantRegionLease(region string, subjectType string, subjectID string, amoun
 		return 0, err
 	}
 	if granted <= 0 {
+		reason := "no_headroom"
+		if balance <= 0 {
+			reason = "wallet_empty"
+		}
+		appmetrics.ObserveRegionZeroGrant(region, subjectType, reason)
 		return 0, nil
 	}
 	appmetrics.ObserveRegionLeaseGrant(region, subjectType, granted)
@@ -841,44 +845,4 @@ func RegisterRegion(region string) error {
 // KnownRegions lists the regions the admin has handed leases to.
 func KnownRegions() ([]string, error) {
 	return common.RDB.SMembers(context.Background(), "pool:regions").Result()
-}
-
-// RegionPoolSnapshot summarises one region's leases for the metrics endpoint.
-type RegionPoolSnapshot struct {
-	Available   int
-	Outstanding int
-	Unreported  int
-}
-
-func RegionPoolStats(region string) (map[string]RegionPoolSnapshot, error) {
-	stats := map[string]RegionPoolSnapshot{
-		RegionSubjectUser: {},
-	}
-	subjects, err := regionPoolSubjects(region)
-	if err != nil {
-		return nil, err
-	}
-	ctx := context.Background()
-	for _, subject := range subjects {
-		subjectType, subjectID := subject[0], subject[1]
-		values, err := common.RDB.HGetAll(ctx, regionSubjectKey(region, subjectType, subjectID)).Result()
-		if err != nil {
-			return nil, err
-		}
-		available, _ := strconv.Atoi(values["Available"])
-		total, _ := strconv.Atoi(values["TotalSpent"])
-		reported, _ := strconv.Atoi(values["LastReported"])
-		entry := stats[subjectType]
-		entry.Available += available
-		entry.Unreported += total - reported
-		lease, err := common.RDB.HGetAll(ctx, poolRegionKey(region, subjectType, subjectID)).Result()
-		if err != nil {
-			return nil, err
-		}
-		granted, _ := strconv.Atoi(lease["Granted"])
-		leaseReported, _ := strconv.Atoi(lease["Reported"])
-		entry.Outstanding += granted - leaseReported
-		stats[subjectType] = entry
-	}
-	return stats, nil
 }

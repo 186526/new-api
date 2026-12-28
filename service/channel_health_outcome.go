@@ -30,7 +30,7 @@ func (health HealthObservation) Finish(info *relaycommon.RelayInfo, apiErr *type
 	if errors.Is(ctx.Err(), context.Canceled) || apiErr != nil && RelayErrorSource(apiErr) == "local" {
 		return perfmetrics.OutcomeIgnored
 	}
-	reason, first := health.Attempt.Result()
+	reason, _ := health.Attempt.Result()
 	if reason == "" && info.StreamStatus.IncompleteEnd() {
 		reason = "incomplete"
 	}
@@ -42,6 +42,6 @@ func (health HealthObservation) Finish(info *relaycommon.RelayInfo, apiErr *type
 	}
 	name := cmp.Or(health.Attempt.RequestModel(), info.GetUpstreamModelName(), info.OriginModelName)
 	route := upstreamhealth.Route{ChannelID: health.ChannelID, Model: HealthModel(info.GetChannelType(), name), Protocol: health.Protocol}
-	upstreamhealth.Record(ctx, route, reason, first)
+	health.Attempt.Record(ctx, route, reason, info.PerformanceOutputTokens)
 	return outcome
 }

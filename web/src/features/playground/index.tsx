@@ -28,6 +28,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundHookPanel } from './components/hook/playground-hook-panel'
 import { PlaygroundInput } from './components/input/playground-input'
+import { ModelFingerprint } from './components/model-fingerprint'
 import { PlaygroundSystemOne } from './components/playground-systemone'
 import { PlaygroundTools } from './components/playground-tools'
 import { ReplayWorkbench } from './components/replay/replay-workbench'
@@ -94,7 +95,9 @@ export function Playground() {
         </TabsContent>
       )}
       <TabsContent value='chat' keepMounted className='min-h-0'>
-        <ChatPlayground />
+        <ChatPlayground
+          activeUserId={(active ?? 'chat') === 'chat' ? userId : undefined}
+        />
       </TabsContent>
       <TabsContent
         value='tools'
@@ -123,8 +126,9 @@ export function Playground() {
   )
 }
 
-function ChatPlayground() {
+function ChatPlayground(props: { activeUserId?: number }) {
   const { t } = useTranslation()
+  const ownGroup = useAuthStore((state) => state.auth.user?.group)
   const {
     config,
     parameterEnabled,
@@ -201,7 +205,15 @@ function ChatPlayground() {
 
       {/* Input area: center content and constrain to the same container width */}
       <div className='mx-auto w-full max-w-4xl'>
-        <div className='mx-auto flex w-full max-w-4xl justify-end px-1'>
+        <div className='mx-auto flex w-full max-w-4xl flex-wrap justify-end px-1'>
+          {props.activeUserId != null && (
+            <ModelFingerprint
+              userId={props.activeUserId}
+              model={config.model}
+              group={config.group || ownGroup || ''}
+              disabled={isGenerating || isLoadingModels}
+            />
+          )}
           <Button
             type='button'
             variant='ghost'

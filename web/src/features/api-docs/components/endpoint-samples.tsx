@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import {
+  type ApiSampleLanguage,
   API_KEY_ENV,
   SAMPLE_LANGUAGES,
   SAMPLE_LANGUAGE_LABELS,
@@ -29,6 +30,7 @@ import { buildEndpointSample } from '../lib/samples'
 import { DocsCode } from './docs-code'
 
 type EndpointSamplesProps = {
+  websocket: boolean
   endpointId: string
   method: string
   path: string
@@ -49,6 +51,10 @@ export function EndpointSamples(props: EndpointSamplesProps) {
     model: props.model,
     path: props.path,
   }
+  const label = (language: ApiSampleLanguage) => {
+    if (language === 'curl' && props.websocket) return 'websocat'
+    return SAMPLE_LANGUAGE_LABELS[language]
+  }
   const endpoint = `${props.method} ${props.path}`
 
   return (
@@ -64,7 +70,7 @@ export function EndpointSamples(props: EndpointSamplesProps) {
               value={language}
               className='transition-none after:transition-none'
             >
-              {SAMPLE_LANGUAGE_LABELS[language]}
+              {label(language)}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -73,7 +79,7 @@ export function EndpointSamples(props: EndpointSamplesProps) {
         const code = buildEndpointSample(props.endpointId, language, context)
         if (!code) return null
 
-        const title = SAMPLE_LANGUAGE_LABELS[language]
+        const title = label(language)
         return (
           <TabsContent key={language} value={language} className='min-w-0'>
             <DocsCode

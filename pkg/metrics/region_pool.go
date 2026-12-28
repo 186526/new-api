@@ -41,14 +41,80 @@ var (
 		Name: "newapi_region_pool_report_lag_seconds",
 		Help: "Age of the oldest batch a region still owes the admin.",
 	}, []string{"region"})
+
+	regionZeroGrants = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "newapi_region_pool_zero_grants_total",
+		Help: "Lease top-ups returning zero quota, including skips when the local lease is sufficient.",
+	}, []string{"region", "kind", "reason"})
+
+	regionCheckSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "newapi_region_pool_check_success",
+		Help: "Whether the last region lease discrepancy check completed successfully.",
+	}, []string{"region"})
+
+	regionMismatchSubjects = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "newapi_region_pool_mismatch_subjects",
+		Help: "Subjects with a persistent difference between central and local lease accounting.",
+	}, []string{"region", "kind", "reason", "direction"})
+
+	regionMismatchQuota = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "newapi_region_pool_mismatch_quota",
+		Help: "Absolute quota differences across persistently mismatched leases by direction.",
+	}, []string{"region", "kind", "reason", "direction"})
 )
 
 func init() {
 	registry.MustRegister(
 		regionPoolAvailable, regionPoolOutstanding, regionPoolUnreported,
 		regionPoolExhaustedTotal, regionPoolGrantsTotal, regionPoolReportTotal,
-		regionPoolReportLagSeconds,
+		regionPoolReportLagSeconds, regionZeroGrants, regionCheckSuccess, regionMismatchSubjects, regionMismatchQuota,
 	)
+}
+
+func ObserveRegionZeroGrant(region, kind, reason string) {
+	if Enabled() {
+		regionZeroGrants.WithLabelValues(region, kind, reason).Inc()
+	}
+}
+
+func SetRegionCheckSuccess(region string, success bool) {
+	if !Enabled() {
+		return
+	}
+	if success {
+		regionCheckSuccess.WithLabelValues(region).Set(1)
+		return
+	}
+	regionCheckSuccess.WithLabelValues(region).Set(0)
+	labels := prometheus.Labels{"region": region}
+	regionMismatchSubjects.DeletePartialMatch(labels)
+	regionMismatchQuota.DeletePartialMatch(labels)
+}
+
+type RegionMismatch struct {
+	Reason    string
+	Direction string
+	Subjects  int
+	Quota     int64
+}
+
+func SetRegionMismatches(region, kind string, differences []RegionMismatch) {
+	if !Enabled() {
+		return
+	}
+	for _, reason := range []string{"missing_event", "recorded", "applied", "unresolved"} {
+		for _, direction := range []string{"central_higher", "local_higher"} {
+			var subjects, quota float64
+			for _, difference := range differences {
+				if difference.Reason == reason && difference.Direction == direction {
+					subjects, quota = float64(difference.Subjects), float64(difference.Quota)
+					break
+				}
+			}
+			regionMismatchSubjects.WithLabelValues(region, kind, reason, direction).Set(subjects)
+			regionMismatchQuota.WithLabelValues(region, kind, reason, direction).Set(quota)
+		}
+	}
 }
 
 // ObserveRegionLeaseExhausted counts a request refused for lack of lease.

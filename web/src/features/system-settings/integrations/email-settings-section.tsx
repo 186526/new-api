@@ -21,7 +21,6 @@ import { useMemo } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
-import { PasswordInput } from '@/components/password-input'
 import {
   Form,
   FormControl,
@@ -55,6 +54,7 @@ import {
   parseResendSender,
   type EmailFormValues,
 } from './email-settings-schema'
+import { ResendSettings } from './resend-settings'
 
 type EmailSettingsSectionProps = {
   defaultValues: Omit<EmailFormValues, 'ResendSenderName'>
@@ -283,74 +283,7 @@ export function EmailSettingsSection({
             )}
           />
           {provider === 'resend' ? (
-            <>
-              <FormField
-                control={form.control}
-                name='ResendFrom'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Sender email address')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        {...field}
-                        autoComplete='off'
-                        disabled={isSaving}
-                        type='email'
-                        placeholder='noreply@example.com'
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('The domain must be verified in Resend')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='ResendSenderName'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Sender name')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        {...field}
-                        autoComplete='off'
-                        disabled={isSaving}
-                        placeholder='New API'
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'The name recipients see. Leave blank to use the site name.'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='ResendApiKey'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Resend API key')}</FormLabel>
-                    <FormControl>
-                      <PasswordInput
-                        {...field}
-                        autoComplete='new-password'
-                        disabled={isSaving}
-                        placeholder={t('Enter new token to update')}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Leave blank to keep the existing key')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </>
+            <ResendSettings isSaving={isSaving} />
           ) : (
             <>
               <FormField

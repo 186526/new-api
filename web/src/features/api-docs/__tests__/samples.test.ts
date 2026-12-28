@@ -34,6 +34,36 @@ const sampleContext = {
   path: '/v1/chat/completions',
 }
 
+it.each([
+  ['POST', '/v1/tokenize', '"input"'],
+  ['POST', '/v1/messages/count_tokens', 'anthropic-version'],
+  ['GET', '/v1/responses', 'response.create'],
+  ['GET', '/v1/realtime', '?model='],
+  ['GET', '/v1/realtime/translations', '?model='],
+  ['POST', '/v1/tools/safeguard', 'tool_uses'],
+  ['POST', '/v1/files', 'batch.jsonl'],
+  ['GET', '/v1/files/{file_id}/content', 'FILE_ID'],
+  ['POST', '/v1/batches', 'completion_window'],
+  ['POST', '/v1/batches/{batch_id}/cancel', 'BATCH_ID'],
+  ['GET', '/v1/batches/{batch_id}/output', 'BATCH_ID'],
+  ['GET', '/v1/responses/{response_id}', 'RESPONSE_ID'],
+  ['DELETE', '/v1/responses/{response_id}', 'RESPONSE_ID'],
+])('documents %s %s in both example languages', (method, path, expected) => {
+  const endpoint = API_PROTOCOLS.flatMap((protocol) => protocol.endpoints).find(
+    (entry) => entry.method === method && entry.path === path
+  )
+  if (!endpoint) throw new Error(path)
+  for (const language of ['curl', 'python'] as const) {
+    const sample = buildEndpointSample(endpoint.id, language, {
+      ...sampleContext,
+      path,
+    })
+    expect(sample).toContain(expected)
+    expect(sample).toContain(sampleContext.apiKeyEnv)
+    expect(sample).not.toContain('{response_id}')
+  }
+})
+
 describe('resolveBaseUrl', () => {
   it('reads server_address and drops the trailing slash', () => {
     expect(

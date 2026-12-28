@@ -46,6 +46,15 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 		return
 	}
 
+	if src == nil || src.StatusCode >= 200 && src.StatusCode < 300 && !strings.Contains(src.Header.Get("Content-Type"), "text/event-stream") {
+		if verdict, found := c.Get("newapi_safeguard_classifier_verdict"); found {
+			if annotation, ok := verdict.(interface {
+				AttachToJSON(*gin.Context, []byte) []byte
+			}); ok {
+				data = annotation.AttachToJSON(c, data)
+			}
+		}
+	}
 	body := io.NopCloser(bytes.NewBuffer(data))
 
 	// We shouldn't set the header before we parse the response body, because the parse part may fail.

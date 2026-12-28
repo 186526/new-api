@@ -60,7 +60,7 @@ import {
  */
 export const STATUS_QUERY_KEY = ['status'] as const
 
-export const STATUS_STALE_TIME = 5 * 60 * 1000
+const STATUS_STALE_TIME = 5 * 60 * 1000
 
 export { STATUS_STORAGE_KEY }
 

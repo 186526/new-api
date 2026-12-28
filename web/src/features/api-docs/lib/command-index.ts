@@ -33,7 +33,7 @@ import {
 import { clientRouteLabel, endpointDescription, protocolTitle } from './copy'
 import { resolveEndpointPath } from './models'
 
-export type DocsCommandKind = 'protocol' | 'endpoint' | 'client' | 'guide'
+type DocsCommandKind = 'protocol' | 'endpoint' | 'client' | 'guide'
 
 export type DocsCommand = {
   /** Unique across the index; also what the palette searches on. */
@@ -68,6 +68,7 @@ export type SupportedEndpointMap = Record<string, { path?: string }>
  * arrives with, so they stay untranslated and are searched as written.
  */
 const PROTOCOL_ALIASES: Record<ApiProtocolId, string[]> = {
+  'files-batches': ['openai', 'azure', 'batch', 'jsonl', 'files'],
   'openai-chat': [
     'openai',
     'chat completions',
@@ -149,6 +150,7 @@ function endpointCommands(
       anchor: protocol.id,
       keywords: [
         endpoint.id,
+        ...(endpoint.stream === 'ws' ? ['websocket', 'ws'] : []),
         endpoint.method,
         path,
         endpoint.path,
@@ -278,7 +280,7 @@ export function buildCommandIndex(
 // ---------------------------------------------------------------------------
 
 /** How long the section a palette result opened keeps its ring. */
-export const SECTION_HIGHLIGHT_MS = 1500
+const SECTION_HIGHLIGHT_MS = 1500
 
 let highlighted: ApiProtocolId | null = null
 let clearTimer: ReturnType<typeof setTimeout> | undefined

@@ -42,12 +42,12 @@ type SettlementResult struct {
 	TimedOut       bool
 	TrackedSeconds int
 	// The consume log keeps prompt counts in the provider's billing semantic.
-	cacheOutsidePrompt int
+	CacheOutsidePrompt int
 }
 
 // InputTokens includes cache tokens that Anthropic reports outside the prompt.
 func (result SettlementResult) InputTokens() int {
-	return saturatingAdd(result.PromptTokens, result.cacheOutsidePrompt)
+	return saturatingAdd(result.PromptTokens, result.CacheOutsidePrompt)
 }
 
 func (result *SettlementResult) addUsage(usage *dto.Usage) {
@@ -56,7 +56,7 @@ func (result *SettlementResult) addUsage(usage *dto.Usage) {
 	if usage.UsageSemantic == dto.BillingUsageSemanticAnthropic {
 		split := saturatingAdd(max(usage.ClaudeCacheCreation5mTokens, 0), max(usage.ClaudeCacheCreation1hTokens, 0))
 		write = max(write, split)
-		result.cacheOutsidePrompt = saturatingAdd(result.cacheOutsidePrompt, saturatingAdd(read, write))
+		result.CacheOutsidePrompt = saturatingAdd(result.CacheOutsidePrompt, saturatingAdd(read, write))
 	}
 	result.PromptTokens = saturatingAdd(result.PromptTokens, max(usage.PromptTokens, 0))
 	result.CompletionTokens = saturatingAdd(result.CompletionTokens, max(usage.CompletionTokens, 0))
@@ -64,36 +64,47 @@ func (result *SettlementResult) addUsage(usage *dto.Usage) {
 	result.CacheWriteTokens = saturatingAdd(result.CacheWriteTokens, write)
 }
 
-// Settle prices the successful output lines of one batch. Failed lines and
-// damaged records do not contribute usage. A successful response without
-// usage uses the operator's per-request fallback instead of guessing tokens.
+// Settle prices the successful output lines of one batch. Damaged output
+// invalidates a durable settlement and never yields a partial charge. Successful
+// responses without usage use the operator's per-request fallback.
 func Settle(ctx context.Context, record Record, output io.Reader) (SettlementResult, error) {
 	if record.PrechargedQuota < 0 {
 		return SettlementResult{}, errors.New("precharged quota cannot be negative")
 	}
-	lines, readErr := batchusage.ReadOutput(output)
+	expected := 0
+	if record.OperationID != "" {
+		expected = record.RequestCount
+		if expected <= 0 || expected > batchusage.MaxRequests {
+			return SettlementResult{}, errors.New("invalid batch request count")
+		}
+	}
 	result := SettlementResult{}
 	if !record.CreatedAt.IsZero() {
 		result.TrackedSeconds = int(maxInt64(0, int64(time.Since(record.CreatedAt).Seconds())))
 	}
-	if readErr != nil {
-		result.Passed = true
-		result.Charged = record.PrechargedQuota
-		result.PassCount = record.RequestCount
-		return result, nil
-	}
-
 	setting := batch_settlement_setting.Get()
 	price := func(model string, usage *dto.Usage) (int, error) {
-		if usage == nil {
-			return common.QuotaFromFloat(setting.PrechargePerRequest), nil
-		}
 		if model == "" {
 			model = record.Model
 		}
+		if record.FreeModels[model] {
+			return 0, nil
+		}
+		if record.Fallback != nil && (usage == nil || !hasBatchPrice(resolveBatchBillingModelName(model))) {
+			return *record.Fallback, nil
+		}
+		if usage == nil {
+			return common.QuotaFromFloatStrict(max(0, setting.PrechargePerRequest))
+		}
 		return PriceUsage(ctx, record, model, usage)
 	}
-	if err := result.accumulate(ctx, lines, price); err != nil {
+	err := batchusage.VisitOutput(output, expected, func(line batchusage.Line) error {
+		return result.accumulate(ctx, line, price)
+	})
+	if err != nil {
+		if record.OperationID == "" && errors.Is(err, batchusage.ErrOutputRead) {
+			return SettlementResult{Passed: true, Charged: record.PrechargedQuota, PassCount: record.RequestCount, TrackedSeconds: result.TrackedSeconds}, nil
+		}
 		return SettlementResult{}, err
 	}
 	if result.PassCount == 0 {
@@ -103,7 +114,7 @@ func Settle(ctx context.Context, record Record, output io.Reader) (SettlementRes
 	}
 
 	result.Passed = true
-	result.Charged = common.QuotaFromFloat(float64(result.Charged))
+
 	result.RefundQuota = maxInt(record.PrechargedQuota-result.Charged, 0)
 	result.AdditionalQuota = maxInt(result.Charged-record.PrechargedQuota, 0)
 	return result, nil
@@ -112,44 +123,44 @@ func Settle(ctx context.Context, record Record, output io.Reader) (SettlementRes
 // MeasureUsage reads the same terminal output without pricing it. A failed
 // read must remain retryable because there is no reservation to fall back on.
 func MeasureUsage(ctx context.Context, output io.Reader) (SettlementResult, error) {
-	lines, err := batchusage.ReadOutput(output)
-	if err != nil {
-		return SettlementResult{}, err
-	}
 	var result SettlementResult
-	if err := result.accumulate(ctx, lines, nil); err != nil {
+	err := batchusage.VisitOutput(output, 0, func(line batchusage.Line) error {
+		return result.accumulate(ctx, line, nil)
+	})
+	if err != nil {
 		return SettlementResult{}, err
 	}
 	return result, nil
 }
 
-func (result *SettlementResult) accumulate(ctx context.Context, lines []batchusage.Line, price func(string, *dto.Usage) (int, error)) error {
-	for _, line := range lines {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !isSuccessfulLine(line) {
-			continue
-		}
-		result.PassCount++
-		usage, err := parseBatchUsage(line.Usage)
-		if err != nil {
-			return fmt.Errorf("parse usage for batch request %s: %w", line.CustomID, err)
-		}
-		if hasBillableUsage(usage) {
-			result.addUsage(usage)
-		} else {
-			usage = nil
-		}
-		if price == nil {
-			continue
-		}
-		quota, err := price(line.Model, usage)
-		if err != nil {
-			return err
-		}
-		result.Charged = saturatingAdd(result.Charged, max(quota, 0))
+func (result *SettlementResult) accumulate(ctx context.Context, line batchusage.Line, price func(string, *dto.Usage) (int, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if !isSuccessfulLine(line) {
+		return nil
+	}
+	result.PassCount++
+	usage, err := parseBatchUsage(line.Usage)
+	if err != nil {
+		return fmt.Errorf("parse usage for batch request %s: %w", line.CustomID, err)
+	}
+	if hasBillableUsage(usage) {
+		result.addUsage(usage)
+	} else {
+		usage = nil
+	}
+	if price == nil {
+		return nil
+	}
+	quota, err := price(line.Model, usage)
+	if err != nil {
+		return err
+	}
+	if quota < 0 || quota > common.MaxQuota-result.Charged {
+		return errors.New("invalid batch amount")
+	}
+	result.Charged += quota
 	return nil
 }
 
@@ -250,7 +261,7 @@ func priceBatchTiered(modelName string, groupRatio float64, usage *dto.Usage) (i
 
 func priceBatchRatio(modelName string, groupRatio float64, usage *dto.Usage) (int, error) {
 	if modelPrice, ok := ratio_setting.GetModelPrice(modelName, false); ok {
-		return common.QuotaFromFloat(modelPrice * common.QuotaPerUnit * groupRatio), nil
+		return common.QuotaFromFloatStrict(modelPrice * common.QuotaPerUnit * groupRatio)
 	}
 	modelRatio, ok, matchedName := ratio_setting.GetModelRatio(modelName)
 	if !ok {
@@ -271,7 +282,7 @@ func priceBatchRatio(modelName string, groupRatio float64, usage *dto.Usage) (in
 	if modelRatio*groupRatio != 0 && cost == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
 		cost = 1
 	}
-	return common.QuotaFromFloat(cost), nil
+	return common.QuotaFromFloatStrict(cost)
 }
 
 func ratioCost(usage *dto.Usage, completionRatio, cacheRatio, cacheCreationRatio, imageRatio float64) float64 {

@@ -118,19 +118,19 @@ function OverviewSection() {
       <p className='text-muted-foreground'>
         {t('hooksGuide.overview.adminEntry', {
           defaultValue:
-            'Administrators edit the global script at Console → Admin → Gateway Hook. The same page opens from Console → Admin → System Settings → Gateway Hook → Hook scripts.',
+            'Administrators turn on user scripts at Console → Admin → Gateway Hook → User Hook. Leave Allowed groups empty to admit every group. The same page opens from Console → Admin → System Settings → Gateway Hook → User Hook.',
         })}
       </p>
       <p className='text-muted-foreground'>
         {t('hooksGuide.overview.userPage', {
           defaultValue:
-            'Users create scripts at Console → General → User Hook. A user script takes effect only after it is bound to an API key under API Keys.',
+            'Users create scripts at Console → General → User Hook. A Gateway script takes effect only after it is selected and enabled on an API key under API Keys. A Redaction script is selected under Hook script for extra matches in the key redaction settings.',
         })}
       </p>
       <p className='text-muted-foreground'>
         {t('hooksGuide.overview.modelSettings', {
           defaultValue:
-            'Reasoning tail models, text tool-call recovery, stream repeat detection and the local fetch user agent remain under Console → Admin → System Settings → Models → Model request handling.',
+            'Administrators edit the global script at Console → Admin → Gateway Hook → Hook scripts. Reasoning tail models, text tool-call recovery, stream repeat detection and the local fetch user agent remain under Console → Admin → System Settings → Models → Model request handling.',
         })}
       </p>
       <HookCode

@@ -120,6 +120,11 @@ func TestBatchTokenParametersKeepBatchSemantics(t *testing.T) {
 }
 
 func TestSettleUsesPerRequestPrechargeWhenOutputHasNoUsage(t *testing.T) {
+	settings := config.GlobalConfig.Get(batch_settlement_setting.ConfigName).(*batch_settlement_setting.Setting)
+	previous := *settings
+	t.Cleanup(func() { *settings = previous; batch_settlement_setting.UpdateAndSync() })
+	settings.PrechargePerRequest = 17
+	batch_settlement_setting.UpdateAndSync()
 	record := testRecord()
 	record.PrechargedQuota = 1000
 	output := `{"response":{"status_code":200,"body":{"model":"gpt-4o"}}}` + "\n"
@@ -196,4 +201,30 @@ func TestPriceBatchUsageEvaluatesLegacyRatio(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 260, quota)
+}
+func TestFrozenFallbackAndFreeBatch(t *testing.T) {
+	record := testRecord()
+	fallback := 1000
+	record.Fallback = &fallback
+	record.FreeModels = map[string]bool{"free": true}
+	record.RequestCount = 3
+	result, err := Settle(t.Context(), record, strings.NewReader(`{"response":{"status_code":200,"body":{"model":"free"}}}
+{"response":{"status_code":200,"body":{"model":"unquoted-batch","usage":{"prompt_tokens":1}}}}
+{"response":{"status_code":200,"body":{"model":"gpt-4o"}}}`))
+	require.NoError(t, err)
+	require.Equal(t, 2000, result.Charged)
+}
+
+func TestSettleDurableOperationRejectsUnreliableOutput(t *testing.T) {
+	record := testRecord()
+	record.OperationID = "durable"
+	record.RequestCount = 4
+	quota := 17
+	record.Fallback = &quota
+	const success = `{"custom_id":"one","response":{"status_code":200,"body":{"model":"m"}}}`
+	for _, bad := range []string{success, "truncated", `{"custom_id":"second"}`, `{"response":{"status_code":200}}`} {
+		result, err := Settle(t.Context(), record, strings.NewReader(success+"\n"+bad))
+		require.Error(t, err, bad)
+		require.Zero(t, result)
+	}
 }

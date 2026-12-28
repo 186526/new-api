@@ -1,15 +1,17 @@
 package openai
 
 import (
+	"strings"
 	"time"
 
-	"github.com/186526/new-api/common"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/relayconvert"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/setting/model_setting"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // streamToolRecovery recovers the tool calls a Chat answer writes into its
@@ -66,89 +68,85 @@ func (state *streamToolRecovery) stopChoice(index int) {
 	state.disabled[index] = true
 }
 
-// recoverStreamToolDelta rewrites one Chat chunk. It answers an empty string
-// when every piece of content was held as a possible call and the chunk has
-// nothing else to send.
-//
-// The chunk is patched where it changed rather than rebuilt from a struct
-// that names only choices, which would drop the id, model, usage and every
-// other member the upstream sent.
+// The parser must see plain deltas too, since they establish whether a later
+// tag starts a line. Only materialize the choices array after a change.
 func (state *streamToolRecovery) recoverStreamToolDelta(data string) (string, error) {
-	if state == nil || !isJSONObject(data) {
+	if state == nil || !isJSONObject(data) || !gjson.Valid(data) {
 		return data, nil
 	}
-	var frame map[string]interface{}
-	if err := common.UnmarshalJsonStr(data, &frame); err != nil {
+	choices := gjson.Get(data, "choices")
+	if !choices.IsArray() {
 		return data, nil
 	}
-	choices, ok := frame["choices"].([]interface{})
-	if !ok || len(choices) == 0 {
-		return data, nil
+	var output strings.Builder
+	var patchErr error
+	choices.ForEach(func(_, choice gjson.Result) bool {
+		patched, err := state.recoverChoice(choice)
+		if err != nil {
+			patchErr = err
+			return false
+		}
+		if output.Len() == 0 {
+			if patched == choice.Raw {
+				return true
+			}
+			// Keep all unmodified choices preceding the first change.
+			prefix := strings.TrimSpace(choices.Raw[:choice.Index-choices.Index])
+			output.WriteString(strings.TrimSpace(strings.TrimSuffix(prefix, ",")))
+		}
+		if patched != "" {
+			if output.Len() > 1 {
+				output.WriteByte(',')
+			}
+			output.WriteString(patched)
+		}
+		return true
+	})
+	if patchErr != nil || output.Len() == 0 {
+		return data, patchErr
+	}
+	if output.Len() == 1 {
+		return "", nil
+	}
+	output.WriteByte(']')
+	return sjson.SetRaw(data, "choices", output.String())
+}
+
+func (state *streamToolRecovery) recoverChoice(choice gjson.Result) (string, error) {
+	index := int(choice.Get("index").Int())
+	delta := choice.Get("delta")
+	if delta.Get("tool_calls.0").Exists() {
+		state.stopChoice(index)
+		return choice.Raw, nil
+	}
+	content := delta.Get("content")
+	if content.Type != gjson.String || content.Str == "" || state.choiceDisabled(index) {
+		return choice.Raw, nil
 	}
 	if state.recovery == nil {
 		state.recovery = relayconvert.NewRecoverStreamToolCalls()
 	}
-	changed, choicesChanged := false, false
-	for _, rawChoice := range choices {
-		choice, ok := rawChoice.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		index := choiceIndex(choice)
-		delta, _ := choice["delta"].(map[string]interface{})
-		if hasNativeToolCalls(delta) {
-			state.stopChoice(index)
-			continue
-		}
-		text, _ := delta["content"].(string)
-		if text == "" || state.choiceDisabled(index) {
-			continue
-		}
-		keptText, calls := state.recovery.Push(index, text, time.Now())
-		if keptText == text && len(calls) == 0 {
-			continue
-		}
-		changed = true
-		if keptText == "" {
-			delete(delta, "content")
-		} else {
-			delta["content"] = keptText
-		}
-		if len(calls) > 0 {
-			state.appendCalls(choice, delta, index, calls)
-		}
-		if _, hasContent := delta["content"]; !hasContent && !hasNativeToolCalls(delta) && len(delta) == 0 && choice["finish_reason"] == nil {
-			// The whole delta was the start of a call that has not closed yet:
-			// the choice is dropped, and so is the frame when no choice is left.
-			choicesChanged = true
-		}
+	keptText, calls := state.recovery.Push(index, content.Str, time.Now())
+	if keptText == content.Str && len(calls) == 0 {
+		return choice.Raw, nil
 	}
-	if !changed {
-		return data, nil
+	var patched string
+	var err error
+	if keptText == "" {
+		patched, err = sjson.Delete(choice.Raw, "delta.content")
+	} else {
+		patched, err = sjson.Set(choice.Raw, "delta.content", keptText)
 	}
-	if choicesChanged {
-		kept := make([]interface{}, 0, len(choices))
-		for _, rawChoice := range choices {
-			choice, ok := rawChoice.(map[string]interface{})
-			if !ok {
-				kept = append(kept, rawChoice)
-				continue
-			}
-			if delta, _ := choice["delta"].(map[string]interface{}); len(delta) == 0 && choice["finish_reason"] == nil {
-				continue
-			}
-			kept = append(kept, choice)
-		}
-		frame["choices"] = kept
+	if err != nil {
+		return choice.Raw, err
 	}
-	if keptChoices, ok := frame["choices"].([]interface{}); ok && len(keptChoices) == 0 {
+	if len(calls) != 0 {
+		return state.appendCalls(patched, index, calls)
+	}
+	if keptText == "" && choice.Get("finish_reason").Type == gjson.Null && len(gjson.Get(patched, "delta").Map()) == 0 {
 		return "", nil
 	}
-	encoded, err := common.Marshal(frame)
-	if err != nil {
-		return data, nil
-	}
-	return string(encoded), nil
+	return patched, nil
 }
 
 // isJSONObject answers whether a frame is a JSON object, the only shape a Chat
@@ -167,38 +165,15 @@ func choiceIndex(choice map[string]interface{}) int {
 	return 0
 }
 
-// hasNativeToolCalls reports a delta that carries the protocol's own calls.
-func hasNativeToolCalls(delta map[string]interface{}) bool {
-	if delta == nil {
-		return false
-	}
-	calls, ok := delta["tool_calls"].([]interface{})
-	return ok && len(calls) > 0
-}
-
-// appendCalls writes the recovered calls into the delta and numbers them after
-// the calls the choice already carried.
-func (state *streamToolRecovery) appendCalls(choice, delta map[string]interface{}, index int, calls []dto.ToolCallResponse) {
+func (state *streamToolRecovery) appendCalls(choice string, index int, calls []dto.ToolCallResponse) (string, error) {
 	if state.nextCall == nil {
 		state.nextCall = make(map[int]int)
 	}
-	existing, _ := delta["tool_calls"].([]interface{})
 	for callIndex := range calls {
 		calls[callIndex].SetIndex(state.nextCall[index])
 		state.nextCall[index]++
-		encoded, err := common.Marshal(calls[callIndex])
-		if err != nil {
-			continue
-		}
-		var written map[string]interface{}
-		if common.Unmarshal(encoded, &written) != nil {
-			continue
-		}
-		existing = append(existing, written)
 	}
-	delta["tool_calls"] = existing
-	// The answer continues after a call, so this frame does not close it: a
-	// finish reason here would end the client's read at the first call.
+	return sjson.Set(choice, "delta.tool_calls", calls)
 }
 
 // takeFlush answers the text still held for an unterminated tag in each choice

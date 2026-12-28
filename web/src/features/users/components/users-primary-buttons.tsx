@@ -17,15 +17,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Plus } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { hasPermission } from '@/lib/admin-permissions'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { useUsers } from './users-provider'
+
+const AdminDialog = lazy(() => import('@/features/invitations/admin-dialog'))
 
 export function UsersPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useUsers()
+  const allowed = useAuthStore((state) =>
+    hasPermission(state.auth.user, 'invitation', 'write')
+  )
+  const [manage, setManage] = useState(false)
 
   const handleCreate = () => {
     setCurrentRow(null)
@@ -34,6 +43,16 @@ export function UsersPrimaryButtons() {
 
   return (
     <div className='flex gap-2'>
+      {allowed && (
+        <Button size='sm' variant='outline' onClick={() => setManage(true)}>
+          {t('Invitations')}
+        </Button>
+      )}
+      {allowed && manage && (
+        <Suspense>
+          <AdminDialog close={() => setManage(false)} />
+        </Suspense>
+      )}
       <Button size='sm' onClick={handleCreate}>
         <Plus className='h-4 w-4' />
         {t('Add User')}

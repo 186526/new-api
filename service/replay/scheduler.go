@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/186526/new-api/common"
+	appmetrics "github.com/186526/new-api/pkg/metrics"
 	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/go-redis/redis/v8"
 )
@@ -78,6 +79,9 @@ func Start(ctx context.Context, request RunRequest, host Host) (Run, error) {
 	if err := request.validate(); err != nil {
 		return Run{}, err
 	}
+	if !StorageAvailable() {
+		return Run{}, ErrStorage
+	}
 	select {
 	case slots <- struct{}{}:
 	default:
@@ -97,10 +101,12 @@ func Start(ctx context.Context, request RunRequest, host Host) (Run, error) {
 	if run.Mode == "live" {
 		run.BaselineChannelID = request.ChannelIDs[0]
 	}
-	if err := run.save(ctx); err != nil {
+	if err := run.persist(ctx, "start"); err != nil {
 		<-slots
+		appmetrics.ObserveReplay("failure", "task_start")
 		return Run{}, err
 	}
+	appmetrics.ObserveReplay("task", "started")
 	jobCtx, cancel := context.WithTimeout(context.Background(), jobTimeout)
 	active.Store(run.ID, cancel)
 	client := shared()
@@ -116,17 +122,36 @@ func Start(ctx context.Context, request RunRequest, host Host) (Run, error) {
 }
 
 func (run *Run) save(ctx context.Context) error {
+	return run.persist(ctx, "update")
+}
+
+func (run *Run) persist(ctx context.Context, action string) error {
+	// Let an in-flight worker spend its existing reservation on the final state.
+	if action != "finish" && !StorageAvailable() {
+		return ErrStorage
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	key := prefix + "run:" + run.ID
 	data, err := seal(key, run)
+	if action == "finish" && errors.Is(err, ErrInvalid) {
+		run.Status, run.Error = "failed", "report_too_large"
+		run.Results, run.Channels = []Result{}, nil
+		data, err = seal(key, run)
+	}
 	if err != nil {
 		return err
 	}
-	if client := shared(); client != nil {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		return client.Set(ctx, key, data, retention).Err()
+	if state := storage.Load(); state != nil && state.client != nil {
+		return state.reports.apply(ctx, state.client, recordWrite{
+			action: action, id: run.ID, data: data, created: run.CreatedAt,
+		})
 	}
-	jobs.put(run.ID, localRecord{data: data, expires: time.Now().Add(retention)})
+	if !localOnly() {
+		return ErrStorage
+	}
+	jobs.put(run.ID, localRecord{data: data, expires: time.Unix(run.CreatedAt, 0).Add(retention)})
 	return nil
 }
 
@@ -145,17 +170,23 @@ func GetRun(ctx context.Context, id string) (Run, error) {
 
 func Stop(ctx context.Context, id string) (Run, error) {
 	run, err := GetRun(ctx, id)
-	if err != nil || run.Status != "running" {
+	if !errors.Is(err, ErrStorage) && (err != nil || run.Status != "running") {
 		return run, err
+	}
+	if err != nil {
+		run = Run{ID: id}
 	}
 	if cancel, ok := active.Load(id); ok {
 		cancel.(context.CancelFunc)()
-	} else if client := shared(); client != nil {
+	}
+	if client := shared(); client != nil {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		if err := client.Set(ctx, prefix+"cancel:"+id, "1", jobTimeout).Err(); err != nil {
 			return Run{}, err
 		}
+	} else if err != nil {
+		return Run{}, err
 	}
 	run.Status = "cancelling"
 	return run, nil
@@ -222,15 +253,22 @@ func (run *Run) probe(ctx context.Context, host Host, snap Snapshot, warmup bool
 			session = snap.Session
 		}
 		cancelled := false
+		storageFailed := false
 		probe := Probe{Snapshot: snap, Session: common.GenerateHMAC(run.ID + ":" + session + ":" + strconv.Itoa(id)), Reserve: func(amount int) error {
 			if err := run.reserve(ctx, amount); err != nil {
 				cancelled = errors.Is(err, context.Canceled)
 				return err
 			}
 			result.ReservedQuota = amount
-			return run.save(ctx)
+			err := run.save(ctx)
+			storageFailed = err != nil
+			return err
 		}}
 		host.Probe(ctx, probe, &result)
+		if storageFailed {
+			run.Error = "storage_failed"
+			return false
+		}
 		if cancelled {
 			run.Status = "cancelled"
 			return false
@@ -270,7 +308,10 @@ func (run *Run) finish(ctx context.Context) {
 		}
 	}
 	run.FinishedAt = time.Now().Unix()
-	if err := run.save(context.Background()); err != nil {
+	if err := run.persist(context.Background(), "finish"); err != nil {
+		appmetrics.ObserveReplay("failure", "task_finish")
 		common.SysError(common.LogText("failed to persist replay run %s", run.ID))
+		return
 	}
+	appmetrics.ObserveReplay("task", run.Status)
 }

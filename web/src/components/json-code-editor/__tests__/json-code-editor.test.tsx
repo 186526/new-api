@@ -18,11 +18,90 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, test, vi } from 'vitest'
 
 import { JsonCodeEditor } from '../../json-code-editor'
 
+function Draft(props: { initial: string; allowMultiple?: boolean }) {
+  const [value, setValue] = useState(props.initial)
+  return (
+    <form aria-label='Form'>
+      <JsonCodeEditor
+        name='draft'
+        value={value}
+        onChange={setValue}
+        ariaLabel='Draft'
+        allowMultiple={props.allowMultiple}
+      />
+    </form>
+  )
+}
+
 describe('JsonCodeEditor component', () => {
+  test('submits the complete multiline draft with the cursor inside a nested object', async () => {
+    const user = userEvent.setup()
+    render(<Draft initial='{}' />)
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'Draft',
+    })
+    editor.focus()
+    editor.setSelectionRange(1, 1)
+    await user.keyboard('{Enter}')
+    expect(editor).toHaveValue('{\n  \n}')
+    expect(editor.selectionStart).toBe(4)
+    expect(screen.getByText('2:3')).toBeVisible()
+    const form = screen.getByRole<HTMLFormElement>('form', { name: 'Form' })
+    expect(new FormData(form).get('draft')).toBe('{\n  \n}')
+  })
+
+  test('inserts an escaped line break into a Hook draft without handling IME confirmation', async () => {
+    const user = userEvent.setup()
+    render(<Draft initial='"script"' allowMultiple />)
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'Draft',
+    })
+    editor.focus()
+    editor.setSelectionRange(7, 7)
+    expect(fireEvent.keyDown(editor, { key: 'Enter', isComposing: true })).toBe(
+      true
+    )
+    expect(editor).toHaveValue('"script"')
+    await user.keyboard('{Enter}')
+    expect(editor).toHaveValue('"script\\n"')
+    expect(editor).not.toHaveAttribute('aria-invalid', 'true')
+  })
+  test('indents by two spaces and leaves invalid JSON editable while loading', async () => {
+    const user = userEvent.setup()
+    render(<Draft initial='{' />)
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'Draft',
+    })
+    expect(editor).toHaveAttribute('aria-invalid', 'true')
+    expect(editor).toHaveClass('overflow-auto', 'whitespace-pre')
+    expect(screen.getByRole('button', { name: 'Format JSON' })).toBeDisabled()
+    await user.click(editor)
+    await user.keyboard('{Tab}')
+    expect(editor).toHaveValue('{  ')
+    expect(editor.selectionStart).toBe(3)
+    expect(editor).toHaveFocus()
+  })
+
+  test('pairs brackets during loading and skips the existing closing bracket', async () => {
+    const user = userEvent.setup()
+    render(<Draft initial='' />)
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'Draft',
+    })
+    await user.click(editor)
+    await user.keyboard('{{')
+    expect(editor).toHaveValue('{}')
+    expect(editor.selectionStart).toBe(1)
+    await user.keyboard('}')
+    expect(editor).toHaveValue('{}')
+    expect(editor.selectionStart).toBe(2)
+  })
+
   test('forwards form attributes and the textarea ref', () => {
     const textareaRef = vi.fn()
     const rendered = render(

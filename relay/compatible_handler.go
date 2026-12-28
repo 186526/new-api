@@ -12,6 +12,7 @@ import (
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relay/requestplugin"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/relayconvert"
 	"github.com/186526/new-api/relaykit/types"
@@ -85,12 +86,16 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if refusal := requestplugin.Request(c, info); refusal != nil {
+		return refusal
+	}
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
 		return newConvertRequestFailedError(c, info, err)
 	}
 	// A client that spells an integer argument as a float (2500.0) is refused
 	// by a strict upstream parser, so the arguments are rewritten to their
 	// integer form before the channel sees them.
+	relayconvert.StripNativeReasoningCarriers(request)
 	relayconvert.NormalizeChatToolArguments(request)
 
 	includeUsage, streamOptionsRewritten := resolveStreamOptions(request, info)
@@ -264,6 +269,10 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 	}
 	if !c.GetBool(ginKeyServerSearchRound) {
 		jsonData = PrepareOutboundBody(jsonData, info.ChannelId, info.OriginModelName)
+	}
+	jsonData, refusal := requestplugin.Outbound(c, info, jsonData)
+	if refusal != nil {
+		return nil, nil, refusal
 	}
 	if len(info.ParamOverride) > 0 {
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)

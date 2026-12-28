@@ -28,17 +28,21 @@ const (
 type Record struct {
 	Session *relaycommon.SessionAttribution `json:"session,omitempty"`
 
-	BatchID         string    `json:"batch_id"`
-	ChannelID       int       `json:"channel_id"`
-	UserID          int       `json:"user_id"`
-	TokenID         int       `json:"token_id"`
-	TokenKey        string    `json:"token_key,omitempty"`
-	Group           string    `json:"group"`
-	Model           string    `json:"model"`
-	Endpoint        string    `json:"endpoint"`
-	PrechargedQuota int       `json:"precharged_quota"`
-	CreatedAt       time.Time `json:"created_at"`
-	RequestCount    int       `json:"request_count"`
+	InputFileID     string          `json:"input_file_id,omitempty"`
+	OperationID     string          `json:"operation_id,omitempty"`
+	Fallback        *int            `json:"fallback_quota,omitempty"`
+	FreeModels      map[string]bool `json:"free_models,omitempty"`
+	BatchID         string          `json:"batch_id"`
+	ChannelID       int             `json:"channel_id"`
+	UserID          int             `json:"user_id"`
+	TokenID         int             `json:"token_id"`
+	TokenKey        string          `json:"token_key,omitempty"`
+	Group           string          `json:"group"`
+	Model           string          `json:"model"`
+	Endpoint        string          `json:"endpoint"`
+	PrechargedQuota int             `json:"precharged_quota"`
+	CreatedAt       time.Time       `json:"created_at"`
+	RequestCount    int             `json:"request_count"`
 }
 
 // claimTTL bounds how long one pass holds a batch. A pass that died keeps the

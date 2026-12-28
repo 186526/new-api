@@ -80,6 +80,7 @@ export type FetchPluginIconOptions = {
   /** Index-declared digest; a mismatch yields null so a swapped file is never shown or stored. */
   sha256?: string
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }
 
 /**
@@ -98,21 +99,34 @@ export async function fetchPluginIconDataUri(
   const mediaType = pluginIconMediaType(new URL(url).pathname)
   if (!mediaType) return null
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
-  let response: Response
+  let bytes: Uint8Array<ArrayBuffer>
   try {
     // Revalidate so a logo republished in place is not read from a stale
     // cache and dropped by the digest check.
-    response = await fetchImpl(url, { cache: 'no-cache' })
+    const timeout = AbortSignal.timeout(15000)
+    const response = await fetchImpl(url, {
+      cache: 'no-cache',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: options.signal
+        ? AbortSignal.any([options.signal, timeout])
+        : timeout,
+    })
+    if (
+      !response.ok ||
+      Number(response.headers.get('content-length')) > MAX_PLUGIN_ICON_BYTES
+    ) {
+      return null
+    }
+    bytes = new Uint8Array(await response.arrayBuffer())
   } catch {
     return null
   }
-  if (!response.ok) return null
-  const bytes = new Uint8Array(await response.arrayBuffer())
   if (bytes.length === 0 || bytes.length > MAX_PLUGIN_ICON_BYTES) return null
   const expected = options.sha256?.trim().toLowerCase()
   if (expected) {
     const actual = await sha256Hex(bytes)
-    if (actual !== null && actual !== expected) return null
+    if (actual !== expected) return null
   }
   return `data:${mediaType};base64,${bytesToBase64(bytes)}`
 }

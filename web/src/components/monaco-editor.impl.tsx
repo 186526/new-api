@@ -127,6 +127,9 @@ function createEditor(host: HTMLElement, props: MonacoEditorProps) {
     props.language ?? 'javascript',
     uri
   )
+  if (props.language === 'json') {
+    model.updateOptions({ tabSize: 2, insertSpaces: true })
+  }
   const editor = monaco.editor.create(host, {
     model,
     readOnly: props.readOnly,
@@ -137,7 +140,9 @@ function createEditor(host: HTMLElement, props: MonacoEditorProps) {
     lineHeight: 18,
     minimap: { enabled: false },
     scrollBeyondLastLine: false,
-    wordWrap: 'on',
+    wordWrap: props.language === 'json' ? 'off' : 'on',
+    editContext: props.language === 'json' ? false : undefined,
+    placeholder: props.placeholder,
     fixedOverflowWidgets: true,
     wordBasedSuggestions: props.hookScope ? 'off' : 'currentDocument',
     quickSuggestions: { other: true, comments: false, strings: true },
@@ -167,9 +172,45 @@ export function MonacoEditorImpl(props: MonacoEditorProps) {
       const value = model.getValue()
       if (latest.current.value !== value) latest.current.onChange?.(value)
     })
+    const blur = editor.onDidBlurEditorWidget(() => latest.current.onBlur?.())
+    const cursor = editor.onDidChangeCursorPosition(({ position }) => {
+      latest.current.onCursorChange?.({
+        line: position.lineNumber,
+        column: position.column,
+      })
+    })
+    const key = editor.onKeyDown((event) => {
+      if (
+        !latest.current.escapeNewlines ||
+        latest.current.readOnly ||
+        event.keyCode !== monaco.KeyCode.Enter ||
+        event.browserEvent.isComposing ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey
+      ) {
+        return
+      }
+      const selection = editor.getSelection()
+      if (!selection) return
+      const indent =
+        model
+          .getLineContent(selection.startLineNumber)
+          .slice(0, selection.startColumn - 1)
+          .match(/^\s*/)?.[0] ?? ''
+      event.preventDefault()
+      event.stopPropagation()
+      editor.executeEdits('escaped-newline', [
+        { range: selection, text: `\\n${indent}` },
+      ])
+    })
     latest.current.onMount?.(createEditorHandle(editor))
     if (latest.current.autoFocus) editor.focus()
     return () => {
+      key.dispose()
+      blur.dispose()
+      cursor.dispose()
       change.dispose()
       editorRef.current = null
       editor.dispose()
@@ -185,9 +226,33 @@ export function MonacoEditorImpl(props: MonacoEditorProps) {
   useEffect(() => {
     editorRef.current?.updateOptions({
       readOnly: Boolean(props.readOnly),
+      placeholder: props.placeholder,
       ariaLabel: props.ariaLabel ?? t('Code editor'),
     })
-  }, [props.readOnly, props.ariaLabel, t, scope, props.language])
+  }, [
+    props.readOnly,
+    props.ariaLabel,
+    props.placeholder,
+    t,
+    scope,
+    props.language,
+  ])
+
+  useEffect(() => {
+    if (props.language !== 'json') return
+    // Monaco exposes only ariaLabel through its public options. Associate
+    // validation messages with its actual text input as well.
+    const input = editorRef.current
+      ?.getDomNode()
+      ?.querySelector('textarea.inputarea')
+    if (!input) return
+    if (props.ariaInvalid) {
+      input.setAttribute('aria-invalid', String(props.ariaInvalid))
+    } else input.removeAttribute('aria-invalid')
+    if (props.ariaDescribedBy) {
+      input.setAttribute('aria-describedby', props.ariaDescribedBy)
+    } else input.removeAttribute('aria-describedby')
+  }, [props.ariaInvalid, props.ariaDescribedBy, props.language, scope])
 
   useEffect(() => {
     if (props.errorLine) editorRef.current?.revealLineInCenter(props.errorLine)

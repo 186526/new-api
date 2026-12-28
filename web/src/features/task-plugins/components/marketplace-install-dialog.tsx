@@ -17,11 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Download } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -30,11 +31,7 @@ import { Combobox } from '@/components/ui/combobox'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import {
-  activateTaskPlugin,
-  getTaskPlugin,
-  installMarketplacePlugin,
-} from '../api'
+import { getTaskPlugin, installMarketplacePlugin } from '../api'
 import {
   findMarketplaceVersion,
   resolvePluginSourceUrl,
@@ -91,7 +88,10 @@ function MarketplaceInstallContent(
   const [selectedVersion, setSelectedVersion] = useState(target.version)
   const pluginKey = target.plugin.key
   const entry = findMarketplaceVersion(target.plugin, selectedVersion)
-  const hasInstalledPlugin = target.installState.status !== 'not_installed'
+  const hasInstalledPlugin =
+    (entry?.kind ?? 'task') === 'task' &&
+    target.installState.status !== 'not_installed'
+  const [confirmOpen, setConfirmOpen] = useState(false)
   const [reviewTab, setReviewTab] = useState('details')
 
   const sourceQuery = useQuery({
@@ -106,7 +106,7 @@ function MarketplaceInstallContent(
     enabled: Boolean(entry),
     retry: false,
     meta: { errorToast: false },
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!entry) throw new Error('missing marketplace entry')
       const url = resolvePluginSourceUrl(target.source.index_url, entry.path)
       if (!url) {
@@ -114,10 +114,7 @@ function MarketplaceInstallContent(
           t('This plugin path does not resolve within the source repository.')
         )
       }
-      const text = await fetchPluginSourceText(url)
-      // Computed for display only. The upload request carries the index hash and
-      // the server re-hashes what it received, so a tampered browser cannot pass
-      // a mismatched source off as verified.
+      const text = await fetchPluginSourceText(url, globalThis.fetch, signal)
       const digest = await computeSourceSha256(text)
       // The logo is cosmetic: a missing or malformed icon file must never block
       // the install, so a failed fetch simply yields no icon.
@@ -130,6 +127,7 @@ function MarketplaceInstallContent(
       const icon = iconUrl
         ? await fetchPluginIconDataUri(iconUrl, {
             sha256: target.plugin.iconFile?.sha256,
+            signal,
           })
         : null
       return { url, text, digest, icon }
@@ -146,7 +144,7 @@ function MarketplaceInstallContent(
   const installMutation = useMutation({
     mutationFn: async () => {
       if (
-        !entry ||
+        !entry?.sha256 ||
         !sourceQuery.data ||
         sourceQuery.isFetching ||
         sourceQuery.isError ||
@@ -154,18 +152,19 @@ function MarketplaceInstallContent(
       ) {
         throw new Error('source not fetched')
       }
-      const detail = await installMarketplacePlugin({
+      return installMarketplacePlugin({
         source: sourceQuery.data.text,
         sourceSha256: entry.sha256,
+        key: pluginKey,
+        kind: entry.kind ?? 'task',
+        version: selectedVersion,
         remark: `${target.source.name} v${selectedVersion}`,
         icon: sourceQuery.data.icon ?? undefined,
+        confirmed: true,
       })
-      if (detail.plugin && !detail.plugin.active) {
-        await activateTaskPlugin(detail.meta.key, detail.meta.version)
-      }
-      return detail
     },
     onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['plugin-extensions'] })
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({ queryKey: ['task-plugin', pluginKey] })
       queryClient.invalidateQueries({
@@ -175,8 +174,8 @@ function MarketplaceInstallContent(
     onSuccess: (detail) => {
       toast.success(
         t('Installed {{name}} v{{version}}', {
-          name: detail.meta.name,
-          version: detail.meta.version,
+          name: target.plugin.name,
+          version: detail.version,
         })
       )
       props.onOpenChange(false)
@@ -196,13 +195,11 @@ function MarketplaceInstallContent(
     fetchErrorMessage = fetchError.message
   }
 
-  const digestMismatch = Boolean(
-    entry?.sha256 &&
-    sourceQuery.data?.digest &&
-    sourceQuery.data.digest.toLowerCase() !== entry.sha256.toLowerCase()
-  )
-
-  let confirmLabel = t('Install and enable')
+  const digestMismatch =
+    !entry?.sha256 ||
+    !/^[a-f0-9]{64}$/i.test(entry.sha256) ||
+    sourceQuery.data?.digest?.toLowerCase() !== entry.sha256.toLowerCase()
+  let confirmLabel = t('Review permissions')
   if (installMutation.isPending) confirmLabel = t('Installing...')
 
   const sourcePreview = sourceQuery.data ? (
@@ -269,7 +266,7 @@ function MarketplaceInstallContent(
               digestMismatch ||
               installMutation.isPending
             }
-            onClick={() => installMutation.mutate()}
+            onClick={() => setConfirmOpen(true)}
           >
             <Download />
             {confirmLabel}
@@ -277,6 +274,35 @@ function MarketplaceInstallContent(
         </>
       }
     >
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={t('Confirm permissions')}
+        desc={
+          <div className='space-y-2 break-all'>
+            <p>
+              {pluginKey} · {entry?.kind ?? 'task'} · v{selectedVersion}
+            </p>
+            <p>
+              {t(
+                'Plugins can access channel credentials. Review the source and differences before installing.'
+              )}
+            </p>
+            <p>{t('New versions stay disabled until activated.')}</p>
+          </div>
+        }
+        disabled={
+          digestMismatch ||
+          sourceQuery.isFetching ||
+          sourceQuery.isError ||
+          installMutation.isPending
+        }
+        confirmText={t('Install')}
+        handleConfirm={() => {
+          setConfirmOpen(false)
+          installMutation.mutate()
+        }}
+      />
       <div className='space-y-2'>
         <Combobox
           aria-label={t('Select version')}
@@ -290,6 +316,7 @@ function MarketplaceInstallContent(
               labels.push(t('Latest version'))
             }
             if (
+              (version.kind ?? 'task') === 'task' &&
               target.installState.status !== 'not_installed' &&
               version.version === target.installState.installedVersion
             ) {
@@ -306,11 +333,15 @@ function MarketplaceInstallContent(
               return
             }
             installMutation.reset()
+            setConfirmOpen(false)
             setSelectedVersion(version)
-            if (
-              target.installState.status !== 'not_installed' &&
-              reviewTab !== 'changelog'
-            ) {
+            if (reviewTab === 'changelog') return
+            const nextEntry = findMarketplaceVersion(target.plugin, version)
+            if ((nextEntry?.kind ?? 'task') !== 'task') {
+              if (reviewTab === 'diff') setReviewTab('details')
+              return
+            }
+            if (target.installState.status !== 'not_installed') {
               setReviewTab(
                 version === target.installState.installedVersion
                   ? 'details'
@@ -319,14 +350,15 @@ function MarketplaceInstallContent(
             }
           }}
         />
-        {target.installState.status !== 'not_installed' && (
-          <p className='text-muted-foreground text-xs'>
-            {t('Current v{{from}} → install v{{to}}', {
-              from: target.installState.installedVersion,
-              to: selectedVersion,
-            })}
-          </p>
-        )}
+        {hasInstalledPlugin &&
+          target.installState.status !== 'not_installed' && (
+            <p className='text-muted-foreground text-xs'>
+              {t('Current v{{from}} → install v{{to}}', {
+                from: target.installState.installedVersion,
+                to: selectedVersion,
+              })}
+            </p>
+          )}
       </div>
       <Tabs
         value={reviewTab}
@@ -400,14 +432,6 @@ function MarketplaceInstallContent(
         </TabsContent>
       </Tabs>
 
-      <Alert className='border-amber-500/20 bg-amber-500/5 py-2 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400'>
-        <AlertTriangle />
-        <AlertDescription className='text-foreground/80 text-xs leading-relaxed'>
-          {t(
-            'Plugins can access channel credentials. Review the source and differences before installing.'
-          )}
-        </AlertDescription>
-      </Alert>
       <PluginIntegrityCheck
         compact
         sourceAvailable={Boolean(sourceQuery.data)}
@@ -420,13 +444,7 @@ function MarketplaceInstallContent(
         <Alert>
           <AlertTitle>{t('Installed version is not in this index')}</AlertTitle>
           <AlertDescription>
-            {t(
-              'v{{installed}} is installed but this source does not list it. Installing replaces it with v{{target}}.',
-              {
-                installed: target.installState.installedVersion,
-                target: selectedVersion,
-              }
-            )}
+            {t('New versions stay disabled until activated.')}
           </AlertDescription>
         </Alert>
       )}
@@ -439,11 +457,6 @@ function MarketplaceInstallContent(
           {/* Verbatim: preflight rejections name the conflicting plugin. */}
           <p className='text-destructive text-sm whitespace-pre-wrap'>
             {installMutation.error.message}
-          </p>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Marketplace installs never force past a conflict. Resolve it on the task plugins page, then install again.'
-            )}
           </p>
         </div>
       )}

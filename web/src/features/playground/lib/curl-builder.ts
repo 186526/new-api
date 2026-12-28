@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 export const CURL_API_KEY_PLACEHOLDER = '$NEW_API_KEY'
 
 /** An image the multipart body attaches, named by the asset that refers to it. */
-export type CurlAssetFile = {
+type CurlAssetFile = {
   part: string
   path: string
 }

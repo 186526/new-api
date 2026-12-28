@@ -4,6 +4,10 @@ Task plugins are single-file synchronous ECMAScript modules. The plugin contract
 is currently unreleased; [`v1.schema.json`](./v1.schema.json) and
 [`v1.d.ts`](./v1.d.ts) are the authoritative v1 contract.
 
+The host links the separate [pluginkit module](../../pluginkit/go.mod) against this fork's RelayKit. The existing task host keeps the v1 contract. See [runtime limits](../gateway-operations.md) for process concurrency and idle pool settings.
+
+For models explicitly set to ratio billing, the task host applies `task_pricing_setting.sora_size_ratio` to the Sora size fact and `task_pricing_setting.vertex_resolution_4k_ratio` to Vertex 4K output. The longest matching model pattern wins. These maps do not scale task usage expressions. Save both JSON maps together through the batch option API.
+
 ## Contract and lifecycle
 
 Every plugin exports `meta`, `buildSubmitRequest`, `parseSubmitResponse`, and
@@ -23,6 +27,9 @@ The host selects a channel, invokes the request-building hook, validates the
 returned URL against the channel host, performs HTTP, and gives the decoded
 response to the matching parse hook. It owns persistence, retries, polling,
 billing, and settlement. Plugins only transform data and report usage facts.
+For [submission streams](./v1.md#optional-sse-response-reader), native clients
+can receive events before the task is persisted. Alibaba clients opt in with
+`X-DashScope-Sse: enable`. Protocol bridges retain their own response format.
 See [v1.d.ts](./v1.d.ts) for signatures and
 [v1.schema.json](./v1.schema.json) for machine-readable shapes.
 
@@ -108,6 +115,23 @@ submit an `args` JSON array. `POST /api/plugin/task/:key/dryrun` compiles the
 active database source or factory source in a temporary registry and invokes
 only that synchronous function. Dry runs never execute a request descriptor and
 therefore never contact an upstream service.
+
+## Reproduce the upstream contracts
+
+Run `bash scripts/check-plugin-contracts.sh` from the application root. Pass
+`--json` for a stream of Go test events. The script needs Bash, Python 3,
+Go 1.26.12, the module dependencies and the local Git object
+`0143253591179419b6a1a374ee8e350018dd6c66`. It reads the pinned scripts and
+tests into a temporary directory and removes it on exit. It never installs
+plugins into the gateway.
+
+The Go overlay runs the upstream pluginkit and host tests against this fork.
+The driver suites pair the upstream JavaScript files with their own tests.
+Factory tests use a shared task registry and the separate request extension
+snapshot. Local request hooks run through pluginkit and the fork's patch
+decoder. This selection excludes remote moderation and the upstream dry-run
+pipeline. It tests script behavior independently of HTTP support for each
+input type. Use `make test` to check the versions shipped with this fork.
 
 ## Upload and release
 

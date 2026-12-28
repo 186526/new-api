@@ -61,6 +61,7 @@ type Meta struct {
 	APIVersion           int                         `json:"apiVersion"`
 	Key                  string                      `json:"key"`
 	Name                 string                      `json:"name"`
+	NameI18n             LocalizedText               `json:"name_i18n,omitempty"`
 	Icon                 string                      `json:"icon,omitempty"`
 	Description          LocalizedText               `json:"description,omitempty"`
 	Version              string                      `json:"version"`

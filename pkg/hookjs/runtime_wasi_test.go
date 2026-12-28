@@ -11,9 +11,28 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tetratelabs/wazero"
 )
 
 func quickjsTestWASM() []byte { return quickjsWASM }
+
+func TestCompilationCachePublication(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	loader := &wasiRuntimeLoader{}
+	_, err := loader.compile(ctx, DefaultMemoryLimitPages, []byte("bad wasm"))
+	require.Error(t, err)
+	require.Nil(t, loader.cache)
+	emptyModule := []byte{0, 97, 115, 109, 1, 0, 0, 0}
+	first, err := loader.compile(ctx, DefaultMemoryLimitPages, emptyModule)
+	require.NoError(t, err)
+	defer loader.cache.Close(ctx)
+	defer first.runtime.Close(ctx)
+	_, err = loader.compile(ctx, UserQuickJSMemoryPages, []byte("bad wasm"))
+	require.Error(t, err)
+	_, err = first.runtime.InstantiateModule(ctx, first.compiled, wazero.NewModuleConfig())
+	require.NoError(t, err)
+}
 
 func TestBundledQuickJSHook(t *testing.T) {
 	if len(quickjsWASM) == 0 {

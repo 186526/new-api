@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,7 +110,7 @@ func proxyToUpstream(c *gin.Context, surface string) {
 	channelID, upstreamPath, resolved := upstreamobject.Resolve(c.Request.URL.Path)
 	if !resolved {
 		channelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
-		upstreamPath = "/" + surface + strings.TrimPrefix(c.Request.URL.Path, "/v1/"+surface)
+		upstreamPath = c.Request.URL.Path
 	}
 	if channelID == 0 {
 		writeUpstreamProxyError(c, http.StatusServiceUnavailable, "channel_not_found", "no channel is selected for this call")
@@ -129,19 +130,17 @@ func proxyToUpstream(c *gin.Context, surface string) {
 		writeUpstreamProxyError(c, http.StatusBadRequest, "invalid_request_body", readErr.Error())
 		return
 	}
-	submission := batchSubmission{channel: channel, info: upstreamSubmissionInfo(c), body: body}
+	if c.Request.Method == http.MethodPost && (c.Request.URL.Path == "/v1/batches" || c.Request.URL.Path == "/v1/files") {
+		submitBatchObject(c, batchSubmission{channel: channel, info: upstreamSubmissionInfo(c), body: body})
+		return
+	}
 	upstreamResp, apiErr := sendUpstreamProxy(c, channel, c.Request.Method, upstreamPath, body, c.Request.Header.Get("Content-Type"))
 	if apiErr != nil {
 		writeAPIError(c, apiErr)
 		return
 	}
 	defer service.CloseResponseBodyGracefully(upstreamResp)
-	answer := copyUpstreamAnswer(c, upstreamResp, channel.Id)
-	if submission.batchCreated(c, answer) {
-		if apiErr := prechargeBatch(c, submission, answerBatchID(answer)); apiErr != nil {
-			writeAPIError(c, apiErr)
-		}
-	}
+	copyUpstreamAnswer(c, upstreamResp, channel.Id)
 }
 
 // batchCreated reports whether this call submitted a new batch, which is the
@@ -170,7 +169,7 @@ func upstreamSubmissionInfo(c *gin.Context) *relaycommon.RelayInfo {
 		TokenId:    common.GetContextKeyInt(c, constant.ContextKeyTokenId),
 		TokenKey:   c.GetString("token_key"),
 		UserGroup:  common.GetContextKeyString(c, constant.ContextKeyUserGroup),
-		UsingGroup: common.GetContextKeyString(c, constant.ContextKeyUserGroup),
+		UsingGroup: cmp.Or(common.GetContextKeyString(c, constant.ContextKeyAutoGroup), common.GetContextKeyString(c, constant.ContextKeyUsingGroup), common.GetContextKeyString(c, constant.ContextKeyUserGroup)),
 	}
 }
 
@@ -193,6 +192,11 @@ func sendUpstreamProxy(c *gin.Context, channel *appmodel.Channel, method, upstre
 	c.Request = forwarded
 	defer func() { c.Request = &original }()
 	adaptor.Init(info)
+	target, err := adaptor.GetRequestURL(info)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
+	}
+	service.BindBatchTransport(c, info, target, body)
 	resp, err := relaychannel.DoApiRequest(adaptor, c, info, bytes.NewReader(body))
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)

@@ -9,6 +9,7 @@ import (
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/logger"
 	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/jsplugin"
 
 	"github.com/google/uuid"
 )
@@ -36,10 +37,11 @@ type SystemInstanceRoleInfo struct {
 }
 
 type SystemInstanceRuntimeInfo struct {
-	Version   string `json:"version"`
-	GOOS      string `json:"goos"`
-	GOARCH    string `json:"goarch"`
-	StartedAt int64  `json:"started_at"`
+	ExtensionRevision string `json:"extension_revision,omitempty"`
+	Version           string `json:"version"`
+	GOOS              string `json:"goos"`
+	GOARCH            string `json:"goarch"`
+	StartedAt         int64  `json:"started_at"`
 }
 
 type SystemInstanceHostInfo struct {
@@ -150,10 +152,11 @@ func (reporter systemInstanceReporter) report(ctx context.Context) error {
 			Region:     common.Region,
 		},
 		Runtime: SystemInstanceRuntimeInfo{
-			Version:   common.Version,
-			GOOS:      runtime.GOOS,
-			GOARCH:    runtime.GOARCH,
-			StartedAt: common.StartTime,
+			ExtensionRevision: jsplugin.CurrentExtensions().Revision,
+			Version:           common.Version,
+			GOOS:              runtime.GOOS,
+			GOARCH:            runtime.GOARCH,
+			StartedAt:         common.StartTime,
 		},
 		Host: SystemInstanceHostInfo{
 			Hostname: reporter.hostname,

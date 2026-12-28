@@ -321,19 +321,27 @@ func trimChars(text string, limit int) string {
 	return string(runes[:limit])
 }
 
+// AttachToJSON lets the common response writer annotate a completed answer
+// without importing relay back into service.
+func (*AutoVerdict) AttachToJSON(c *gin.Context, body []byte) []byte {
+	return AttachAutoVerdict(c, body)
+}
+
 // AttachAutoVerdict writes the stored judgement into an answer body the handler
 // is about to send. A copy is returned so a retry that rebuilds the body cannot
 // publish one request's verdicts on another answer.
 func AttachAutoVerdict(c *gin.Context, body []byte) []byte {
 	verdict, found := AutoVerdictOf(c)
-	if !found || len(body) == 0 {
+	if !found || len(body) == 0 || c.GetBool(ginKeyServerSearchRound) {
 		return body
 	}
 	var document map[string]json.RawMessage
-	if err := common.Unmarshal(body, &document); err != nil {
+	if err := common.Unmarshal(body, &document); err != nil || document == nil || document["error"] != nil && string(document["error"]) != "null" {
 		return body
 	}
-	encoded, err := common.Marshal(verdict)
+	public := *verdict
+	public.FailedTo = ""
+	encoded, err := common.Marshal(public)
 	if err != nil {
 		return body
 	}

@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/i18n"
 	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/pkg/billingexpr"
+	"github.com/186526/new-api/pkg/telemetry"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/types"
@@ -21,7 +23,7 @@ import (
 
 const budgetKey = "gateway_budget_scope"
 
-func gatewayLimits(policy gatewaypolicy.Policy, group string, token int) gatewaybudget.Limits {
+func gatewayLimits(policy gatewaypolicy.Policy, group string, token, user int) gatewaybudget.Limits {
 	var limits gatewaybudget.Limits
 	if !policy.Enabled {
 		return limits
@@ -32,7 +34,23 @@ func gatewayLimits(policy gatewaypolicy.Policy, group string, token int) gateway
 		}
 		limits = limits.Intersect(gatewaybudget.Limits{Round: rule.Round, Session: rule.Session})
 	}
+	for _, rule := range policy.Rolling {
+		if rule.UserID > 0 && rule.UserID == user || rule.TokenID > 0 && rule.TokenID == token || rule.Group != "" && rule.Group == group {
+			limits = limits.WithWindow(budgetWindow(rule))
+		}
+	}
 	return limits
+}
+
+func budgetWindow(rule gatewaypolicy.RollingLimit) gatewaybudget.Window {
+	subject := "group:" + rule.Group
+	if rule.UserID > 0 {
+		subject = "user:" + strconv.Itoa(rule.UserID)
+	}
+	if rule.TokenID > 0 {
+		subject = "token:" + strconv.Itoa(rule.TokenID)
+	}
+	return gatewaybudget.Window{Subject: common.GenerateHMAC("rolling:" + subject), Seconds: rule.Seconds(), Quota: rule.Quota}
 }
 
 // CaptureGatewayBudget freezes the authenticated scope before routing, hooks
@@ -44,7 +62,12 @@ func CaptureGatewayBudget(c *gin.Context) {
 type gatewayIdentity struct {
 	scope  gatewaybudget.Scope
 	token  int
+	user   int
 	policy gatewaypolicy.Policy
+}
+
+func BatchGatewayScope(c *gin.Context, info *relaycommon.RelayInfo) gatewaybudget.Scope {
+	return gatewayScope(c, info)
 }
 
 func gatewayScope(c *gin.Context, info *relaycommon.RelayInfo) gatewaybudget.Scope {
@@ -52,7 +75,7 @@ func gatewayScope(c *gin.Context, info *relaycommon.RelayInfo) gatewaybudget.Sco
 	identity, _ := value.(gatewayIdentity)
 	if !ok {
 		policy := gatewaypolicy.Get()
-		if !policy.Enabled || len(policy.Limits) == 0 {
+		if !policy.Enabled || len(policy.Limits) == 0 && len(policy.Rolling) == 0 {
 			return gatewaybudget.Scope{}
 		}
 		identity = newGatewayIdentity(c, info, policy)
@@ -63,7 +86,7 @@ func gatewayScope(c *gin.Context, info *relaycommon.RelayInfo) gatewaybudget.Sco
 	}
 	for _, group := range groups {
 		if group != "" {
-			identity.scope.Limits = identity.scope.Limits.Intersect(gatewayLimits(identity.policy, group, identity.token))
+			identity.scope.Limits = identity.scope.Limits.Intersect(gatewayLimits(identity.policy, group, identity.token, identity.user))
 		}
 	}
 	c.Set(budgetKey, identity)
@@ -72,9 +95,11 @@ func gatewayScope(c *gin.Context, info *relaycommon.RelayInfo) gatewaybudget.Sco
 
 func newGatewayIdentity(c *gin.Context, info *relaycommon.RelayInfo, policy gatewaypolicy.Policy) gatewayIdentity {
 	group := cmp.Or(c.GetString(string(constant.ContextKeyTokenGroup)), c.GetString(string(constant.ContextKeyUsingGroup)), c.GetString(string(constant.ContextKeyUserGroup)))
+	user := c.GetInt("id")
 	token, request := c.GetInt("token_id"), c.GetString(common.RequestIdKey)
 	if info != nil {
 		group = cmp.Or(group, info.TokenGroup, info.UsingGroup, info.UserGroup)
+		user = cmp.Or(user, info.UserId)
 		token = cmp.Or(token, info.TokenId)
 		request = cmp.Or(request, info.RequestId)
 	}
@@ -82,11 +107,11 @@ func newGatewayIdentity(c *gin.Context, info *relaycommon.RelayInfo, policy gate
 		request = common.NewRequestId()
 		c.Set(common.RequestIdKey, request)
 	}
-	scope := gatewaybudget.Scope{Limits: gatewayLimits(policy, group, token), Round: request, Request: request}
+	scope := gatewaybudget.Scope{Limits: gatewayLimits(policy, group, token, user), Round: request, Request: request}
 	if c.Request != nil {
 		scope.Session = GatewaySession(c, nil)
 	}
-	return gatewayIdentity{scope: scope, token: token, policy: policy}
+	return gatewayIdentity{scope: scope, token: token, user: user, policy: policy}
 }
 
 // BeginGatewayBudgetChild is called on a Gin copy. Its own billing ID must
@@ -158,6 +183,7 @@ func GatewayBudgetInput(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, *t
 
 // gatewayHold is owned by one BillingSession and protected by its mutex.
 type gatewayHold struct {
+	journal     *gatewaybudget.Journal
 	reservation *gatewaybudget.Reservation
 	reserved    bool
 	amount      int
@@ -170,11 +196,22 @@ func (h *gatewayHold) reserve(ctx context.Context, amount int) error {
 	if h.decided {
 		return gatewaybudget.ErrConflict
 	}
+	journal, err := h.reservation.Prepare(ctx, model.DB, h.journal, max(amount, h.amount))
+	if err != nil {
+		return err
+	}
+	h.journal = journal
 	reserve := h.reservation.Reserve
 	if h.reserved {
 		reserve = h.reservation.Extend
 	}
 	held, err := reserve(ctx, amount)
+	if err != nil && !h.reserved && journal != nil && !errors.Is(err, gatewaybudget.ErrUnavailable) {
+		if closeErr := journal.Rejected(); closeErr != nil {
+			return closeErr
+		}
+		h.journal = nil
+	}
 	if err == nil {
 		h.reserved = true
 		h.amount = held
@@ -188,8 +225,17 @@ func (h *gatewayHold) finish(amount int) error {
 	}
 	h.decided = true
 	h.actual = amount
+	if err := h.journal.Decide(amount); err != nil {
+		return err
+	}
 	err := h.reservation.Finish(amount)
+	if err == nil {
+		return h.journal.Complete()
+	}
 	if errors.Is(err, gatewaybudget.ErrUnavailable) {
+		if h.journal != nil {
+			return nil
+		}
 		reservation := *h.reservation
 		model.GoDetachedQuotaWork(func() {
 			if err := reservation.Reconcile(amount); err != nil {
@@ -207,6 +253,7 @@ func (h *gatewayHold) finish(amount int) error {
 // PreConsumeGatewayBilling keeps the maximum independent of the normal
 // wallet precharge. In particular a cancellation only costs that precharge.
 func PreConsumeGatewayBilling(c *gin.Context, info *relaycommon.RelayInfo, raw []byte) *types.NewAPIError {
+	defer telemetry.Step(c, "budget.reserve")()
 	if info.Billing != nil {
 		if refusal := GuardGatewayBudgetPayload(c, info, raw); refusal != nil || info.PriceData.FreeModel {
 			return refusal
@@ -311,7 +358,13 @@ func reserveViolationFee(c *gin.Context, info *relaycommon.RelayInfo, amount int
 	scope.Request += ":violation"
 	hold := &gatewayHold{reservation: gatewaybudget.New(common.RDB, scope)}
 	if err := hold.reserve(context.WithoutCancel(c.Request.Context()), amount); err != nil {
+		if hold.journal != nil {
+			return nil, errors.Join(err, hold.finish(0))
+		}
 		return nil, err
+	}
+	if err := hold.journal.MarkSent(context.WithoutCancel(c.Request.Context())); err != nil {
+		return nil, errors.Join(err, hold.finish(0))
 	}
 	return hold, nil
 }

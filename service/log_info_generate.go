@@ -319,6 +319,12 @@ func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, othe
 		return
 	}
 	ss := relayInfo.StreamStatus
+	if ss.EmptyFailure() {
+		other.SetPublic("empty_failure", true)
+		if waiveEmptyModelCharge(ctx, relayInfo) {
+			other.SetPublic("model_charge_waived", true)
+		}
+	}
 	resolveStreamUsageSource(ctx, ss)
 	outcome := ss.OutcomeSnapshot()
 	// The status is read through the same predicate the request policy and the

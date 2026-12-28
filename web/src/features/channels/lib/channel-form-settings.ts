@@ -104,6 +104,12 @@ export function buildSettingJSON(
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
   }
+  if (
+    formData.type !== CHANNEL_TYPE_TASK_PLUGIN &&
+    formData.no_charge_empty_failure === true
+  ) {
+    settingObj.no_charge_empty_failure = true
+  }
   if (formData.prefer_ipv4 === true) {
     settingObj.prefer_ipv4 = true
   }

@@ -27,8 +27,8 @@ import {
 } from './systemone-schema'
 
 /** Console endpoints: the dashboard session authenticates, not an API key. */
-export const SYSTEM_ONE_MODELS_PATH = '/pg/systemone/v1/models'
-export const SYSTEM_ONE_DECISION_PATH = '/pg/systemone/v1/systemone'
+const SYSTEM_ONE_MODELS_PATH = '/pg/systemone/v1/models'
+const SYSTEM_ONE_DECISION_PATH = '/pg/systemone/v1/systemone'
 
 /**
  * The endpoint a copied cURL calls: the public contract, which an API key
@@ -37,7 +37,7 @@ export const SYSTEM_ONE_DECISION_PATH = '/pg/systemone/v1/systemone'
 export const SYSTEM_ONE_PUBLIC_DECISION_PATH = '/systemone/v1/systemone'
 
 /** Resolves the group a request relays under; the body is never modified. */
-export const PLAYGROUND_GROUP_HEADER = 'X-Playground-Group'
+const PLAYGROUND_GROUP_HEADER = 'X-Playground-Group'
 
 const REQUEST_PART_NAME = 'request'
 
@@ -182,7 +182,7 @@ function requestHeaders(
  * Builds the multipart body: the document travels in the `request` part and
  * every attached image in its own part, named by the asset that refers to it.
  */
-export function multipartBody(
+function multipartBody(
   document: SystemOneJsonObject,
   parts: { part: string; file: File }[]
 ): FormData {

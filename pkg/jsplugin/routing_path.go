@@ -28,6 +28,7 @@ var reservedRouteNamespaces = []string{
 	"/oauth",
 	"/otp",
 	"/register",
+	"/invite",
 	"/reset",
 	"/privacy-policy",
 	"/user-agreement",
@@ -51,7 +52,10 @@ var reservedRouteNamespaces = []string{
 	"/playground",
 	"/profile",
 	"/redemption-codes",
+	"/security",
 	"/subscriptions",
+	"/tools-api",
+	"/user-hooks",
 	"/system-info",
 	"/task-plugins",
 	"/usage-logs",
@@ -181,7 +185,8 @@ func validateRoute(route *Route) error {
 	if err != nil {
 		return err
 	}
-	if namespace, reserved := intersectingReservedNamespace(route.Path); reserved {
+	// Vendor declarations under /api are served exclusively under /{key}.
+	if namespace, reserved := intersectingReservedNamespace(route.Path); reserved && !route.VendorAPIRoute() {
 		return fmt.Errorf("plugin route path %q intersects reserved namespace %s", route.Path, namespace)
 	}
 	switch route.Type {
@@ -205,7 +210,7 @@ func validateRoute(route *Route) error {
 		if !pathNamePattern.MatchString(route.TaskIDParam) {
 			return fmt.Errorf("query route %s %s has invalid taskIdParam %q", route.Method, route.Path, route.TaskIDParam)
 		}
-		if !pathHasParameter(route.Path, route.TaskIDParam) {
+		if route.TaskIDInQuery() && strings.Contains(route.Path, ":") {
 			return fmt.Errorf("query route %s %s must contain :%s", route.Method, route.Path, route.TaskIDParam)
 		}
 	case RouteTypeDynamic:
@@ -250,6 +255,10 @@ func validateModelScope(models []string, subject string) error {
 		seen[folded] = struct{}{}
 	}
 	return nil
+}
+
+func (route Route) TaskIDInQuery() bool {
+	return route.Type == RouteTypeQuery && !pathHasParameter(route.Path, route.TaskIDParam)
 }
 
 func pathHasParameter(routePath, name string) bool {

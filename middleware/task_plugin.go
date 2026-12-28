@@ -36,6 +36,10 @@ const taskPluginInvalidRouteResult = "plugin returned an invalid route result"
 // Query requests terminate here so channel distribution and billing are never
 // entered; submit requests continue through the remaining route handlers.
 func PrepareTaskPluginRoute() gin.HandlerFunc {
+	return PrepareTaskPluginRouteWithArtifacts(nil)
+}
+
+func PrepareTaskPluginRouteWithArtifacts(project TaskPluginArtifacts) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute)
 		pinned, ok := pinnedValue.(pluginruntime.PinnedRoute)
@@ -102,15 +106,19 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			return
 		}
 		if pinned.Route.Type == pluginruntime.RouteTypeQuery {
+			if len(pinned.Candidates) > 1 {
+				requestContext.Params = pluginruntime.RouteParams(c.Params, pinned.Route)
+			}
 			taskID := requestContext.Params[pinned.Route.TaskIDParam]
-			logger.LogDebug(
-				c,
-				"task_plugin subsystem=route event=resolved generation=%d plugin=%q kind=query renderer=%q task_count=1 distribute=false",
-				generation,
-				pinned.Plugin.Meta.Key,
-				pinned.Route.Render,
-			)
-			renderTaskPluginQuery(c, pinned, requestContext, []string{taskID}, pinned.Route.Render, false)
+			if pinned.Route.TaskIDInQuery() {
+				values := requestContext.Query[pinned.Route.TaskIDParam]
+				if len(values) != 1 || strings.TrimSpace(values[0]) == "" || len(values[0]) > 191 {
+					abortTaskPluginRouteError(c, http.StatusBadRequest)
+					return
+				}
+				taskID = values[0]
+			}
+			project.render(c, pinned, requestContext, taskQuery{ids: []string{taskID}})
 			return
 		}
 
@@ -301,7 +309,7 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				len(taskIDs),
 				time.Since(hookStarted).Milliseconds(),
 			)
-			renderTaskPluginQuery(c, pinned, requestContext, taskIDs, pinned.Route.Render, true)
+			project.render(c, pinned, requestContext, taskQuery{ids: taskIDs, multiple: true})
 		default:
 			logger.LogWarn(
 				c,

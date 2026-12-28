@@ -2,6 +2,12 @@ package relay
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+
+	"github.com/186526/new-api/service"
 	"testing"
 
 	relaycommon "github.com/186526/new-api/relay/common"
@@ -110,4 +116,36 @@ func TestAutoJudgeSkipsATokenWithoutTheSwitch(t *testing.T) {
 	AutoJudgeRequest(c, &relaycommon.RelayInfo{TokenId: 3, Request: request})
 	_, found := AutoVerdictOf(c)
 	assert.False(t, found, "a token that did not enable the classifier is never judged")
+}
+
+func TestAutoVerdictOnCompletedJSONAnswer(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		body     string
+		status   int
+		annotate bool
+	}{
+		{"chat", `{"choices":[]}`, 200, true},
+		{"claude", `{"type":"message","content":[],"safeguards":{"ok":true}}`, 200, true},
+		{"responses", `{"object":"response","id":"resp_test"}`, 200, true},
+		{"error", `{"error":"unavailable"}`, 503, false},
+		{"invalid", "null", 200, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			storeAutoVerdict(ctx, safeguard_setting.Policy{}, safeguard.ClassifyResult{Status: safeguard.StatusOK}, nil)
+			service.IOCopyBytesGracefully(ctx, &http.Response{Header: http.Header{"Content-Type": []string{"application/json"}}, StatusCode: test.status}, []byte(test.body))
+			require.Equal(t, strconv.Itoa(recorder.Body.Len()), recorder.Header().Get("Content-Length"))
+			if test.annotate {
+				require.Equal(t, 1, strings.Count(recorder.Body.String(), AutoVerdictMember))
+				if test.name == "claude" {
+					require.Contains(t, recorder.Body.String(), `"safeguards":{"ok":true}`)
+				}
+			} else {
+				require.Equal(t, test.body, recorder.Body.String())
+			}
+		})
+	}
 }

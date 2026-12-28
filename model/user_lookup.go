@@ -82,7 +82,7 @@ func GetUserIdByAffCode(affCode string) (int, error) {
 		return 0, errors.New("affiliate code is empty")
 	}
 	var user User
-	err := DB.Select("id").First(&user, "aff_code = ?", affCode).Error
+	err := DB.Select("id").First(&user, "aff_code = ? AND status = ?", affCode, common.UserStatusEnabled).Error
 	return user.Id, err
 }
 

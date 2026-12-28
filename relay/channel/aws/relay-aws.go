@@ -383,22 +383,29 @@ streamLoop:
 					if !types.IsSkipRetryError(respErr) {
 						info.StreamStatus.MarkHandlingFailed()
 					}
-					return respErr, nil
+					usage, failure := claude.FinishFailedStream(c, info, claudeInfo, respErr)
+					return failure, usage
 				}
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println(common.LogText("unknown tag: %v", v.Tag))
 				info.StreamStatus.MarkHandlingFailed()
-				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
+				usage, failure := claude.FinishFailedStream(c, info, claudeInfo, types.NewError(errors.New("unknown response type"), types.ErrorCodeBadResponseBody))
+				return failure, usage
 			default:
 				fmt.Println(common.LogText("union is nil or unknown type"))
 				info.StreamStatus.MarkHandlingFailed()
-				return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
+				usage, failure := claude.FinishFailedStream(c, info, claudeInfo, types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeBadResponseBody))
+				return failure, usage
 			}
 		}
 	}
 
 	recordAwsStreamEnd(ctx, requestContext, stream, info.StreamStatus)
-	_ = stream.Close()
+	if reason := info.StreamStatus.EndReason(); (reason == relaycommon.StreamEndReasonScannerErr || reason == relaycommon.StreamEndReasonTimeout) && !info.StreamStatus.DeliveredTerminal() {
+		failure := newAwsInvokeError(requestContext, info.StreamStatus.EndError(), "InvokeModelWithResponseStream")
+		usage, apiErr := claude.FinishFailedStream(c, info, claudeInfo, failure)
+		return apiErr, usage
+	}
 	// HandleStreamFinalResponse decides a closing frame this handler could not
 	// write: a client that left on a frame which only ends the answer settles at
 	// the usage the upstream produced, while a frame that carried answer content

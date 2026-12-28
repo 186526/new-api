@@ -365,6 +365,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return usage, streamWriteErr
 	}
 
+	if failure := service.EmptyStreamRefusal(c, info); failure != nil {
+		return nil, failure
+	}
 	if err := HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage); err != nil {
 		// The frames owed to the client could not be written: the connection is
 		// gone, so the stream ends here with the write failure instead of a

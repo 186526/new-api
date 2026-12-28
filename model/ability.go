@@ -273,7 +273,11 @@ func (weighting ChannelWeighting) chooseDatabase(group, model string, retry int,
 	for index, ability := range abilities {
 		routes[index] = ability.ChannelRoute(candidates[ability.ChannelId], false)
 	}
-	channel := Channel{Id: abilities[weighting.draw(routes, false)].ChannelId}
+	selected := weighting.draw(routes, false)
+	if selected < 0 {
+		return nil, nil
+	}
+	channel := Channel{Id: abilities[selected].ChannelId}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
 }

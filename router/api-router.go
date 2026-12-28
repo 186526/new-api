@@ -30,6 +30,8 @@ func SetApiRouter(router *gin.Engine) {
 	}
 	RegisterToolsAdminRoutes(apiRouter)
 	RegisterQuotaReconciliationRoutes(apiRouter)
+	registerBatchReconciliation(apiRouter)
+	registerInvitations(apiRouter)
 	replays := apiRouter.Group("/replays", middleware.AdminAuth(), middleware.DisableCache())
 	replays.GET("", controller.ListGatewayReplays)
 	replays.GET("/:id", controller.GetGatewayReplay)
@@ -213,6 +215,10 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/", controller.GetOptions)
 			optionRoute.GET("/request_policy", controller.GetRequestPolicy)
 			optionRoute.GET("/gateway_health", controller.GatewayHealth)
+			optionRoute.GET("/rolling_budget", controller.RollingBudget)
+			optionRoute.GET("/traffic_experiments", controller.GetTrafficExperiments)
+			optionRoute.GET("/exact_cache", controller.ExactCacheStats)
+			optionRoute.DELETE("/exact_cache", controller.ClearExactCache)
 			optionRoute.PATCH("/request_policy", controller.UpdateRequestPolicy)
 			optionRoute.PUT("/", controller.UpdateOption)
 			optionRoute.PUT("/batch", controller.UpdateOptions)
@@ -275,6 +281,10 @@ func SetApiRouter(router *gin.Engine) {
 			taskPluginRoute.POST("", controller.UploadTaskPlugin)
 			taskPluginRoute.PUT("", controller.UploadTaskPlugin)
 			taskPluginRoute.GET("/runtime/status", controller.GetTaskPluginRuntime)
+			taskPluginRoute.GET("/extensions/catalog", middleware.DisableCache(), controller.ExtensionCatalog)
+			taskPluginRoute.POST("/extensions/install", controller.InstallExtension)
+			taskPluginRoute.POST("/extensions/bind", controller.BindExtension)
+			taskPluginRoute.POST("/extensions/test", controller.TestExtensionSample)
 			taskPluginRoute.GET("/marketplace/sources", controller.GetTaskPluginMarketplaceSources)
 			taskPluginRoute.PUT("/marketplace/sources", controller.UpdateTaskPluginMarketplaceSources)
 			taskPluginRoute.GET("/:key", controller.GetTaskPlugin)
@@ -362,6 +372,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		dataRoute := apiRouter.Group("/data")
+		dataRoute.GET("/prompt-cache", middleware.DisableCache(), middleware.UserAuth(), controller.GetPromptCache)
 		dataRoute.GET("/perf-metrics/summary", middleware.DisableCache(), middleware.AdminAuth(), controller.GetDashboardPerfMetricsSummary)
 		dataRoute.GET("/", middleware.AdminAuth(), controller.GetAllQuotaDates)
 		dataRoute.GET("/users", middleware.AdminAuth(), controller.GetQuotaDatesByUser)
@@ -496,6 +507,6 @@ func setPublicApiRoutes(apiRouter *gin.RouterGroup) {
 	logRoute := apiRouter.Group("/log")
 	logRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
 	{
-		logRoute.GET("/token", middleware.TokenAuthReadOnly(), controller.GetLogByKey)
+		logRoute.GET("/token", middleware.UserAuth(), controller.GetLogByKey)
 	}
 }

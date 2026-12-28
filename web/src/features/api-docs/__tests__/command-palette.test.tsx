@@ -482,7 +482,7 @@ describe('DocsNav search trigger', () => {
         .filter(
           (link) => new URL(link.getAttribute('href') ?? '', 'https://x').hash
         )
-    ).toHaveLength(8)
+    ).toHaveLength(9)
 
     await user.click(
       within(nav).getByRole('button', { name: 'Search the docs' })

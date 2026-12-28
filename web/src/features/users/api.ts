@@ -87,6 +87,11 @@ export async function searchUsers(
   queryParams.set('group', group)
   if (role) queryParams.set('role', role)
   if (status) queryParams.set('status', status)
+  if (params.template_id) {
+    queryParams.set('template_id', String(params.template_id))
+  }
+  if (params.batch_id) queryParams.set('batch_id', String(params.batch_id))
+  if (params.claim_status) queryParams.set('claim_status', params.claim_status)
   queryParams.set('p', String(p))
   queryParams.set('page_size', String(page_size))
   if (sort_by) queryParams.set('sort_by', sort_by)

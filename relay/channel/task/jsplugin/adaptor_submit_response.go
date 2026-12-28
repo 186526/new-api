@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/dto"
 	"github.com/186526/new-api/logger"
 	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/relay/channel"
+	"github.com/186526/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -38,26 +40,45 @@ type taskResult struct {
 	State            any     `json:"state"`
 }
 
-func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (_ *channel.TaskSubmitResponse, taskErr *dto.TaskError) {
+func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (submitted *channel.TaskSubmitResponse, taskErr *dto.TaskError) {
 	started := time.Now()
 	var responseBody any
 	var err error
 	streaming := a.submit != nil && a.submit.ResponseType == "sse"
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	acceptedStream := streaming || mediaType == "text/event-stream"
+	a.keepReservation = false
+	stream := submitEventStream{}
 	defer func() {
-		if acceptedStream && taskErr != nil {
-			taskErr.NoRetry = true
+		if !acceptedStream || taskErr == nil {
+			return
 		}
+		if !stream.delivered {
+			taskErr.NoRetry = true
+			return
+		}
+		// Partial usage cannot safely lower the reservation after delivery.
+		logger.LogWarn(c, common.LogText("task plugin %s retaining reserved quota after interrupted submit stream (%s)", a.plugin.Meta.Key, taskErr.Code))
+		a.keepReservation = true
+		submitted = &channel.TaskSubmitResponse{
+			UpstreamTaskID: info.PublicTaskID,
+			Immediate:      &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: taskcommon.ProgressComplete},
+		}
+		taskErr = nil
 	}()
 	if !streaming && acceptedStream {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unexpected SSE response for a JSON submission"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
-	if streaming {
+	// An older gateway can aggregate the upstream stream into a JSON reply.
+	gatewayJSON := mediaType == "application/json" && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeNewAPI
+	if streaming && !gatewayJSON {
 		// Every failure after accepting this stream is non-retryable: the
 		// upstream may already have performed billable work.
 		defer resp.Body.Close()
-		responseBody, err = a.readSubmitEvents(c.Request.Context(), resp, a.submitContext(c, info))
+		if a.relaysSubmitEvents(c) {
+			stream.client = c
+		}
+		responseBody, err = stream.read(c.Request.Context(), resp, a.submitContext(c, info), a.plugin)
 	} else {
 		var body []byte
 		body, err = io.ReadAll(io.LimitReader(resp.Body, maxTaskPluginPersistedJSONBytes+1))
@@ -66,8 +87,12 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		}
 		responseBody = string(body)
 		var decoded any
-		if err == nil && common.Unmarshal(body, &decoded) == nil {
-			responseBody = decoded
+		if err == nil {
+			if decodeErr := common.Unmarshal(body, &decoded); decodeErr == nil {
+				responseBody = decoded
+			} else if streaming {
+				err = fmt.Errorf("invalid gateway JSON submit response")
+			}
 		}
 	}
 	if err != nil {

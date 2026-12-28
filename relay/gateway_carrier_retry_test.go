@@ -62,6 +62,14 @@ func TestStripCarrierFromRequestRemovesChatAndResponsesCarriers(t *testing.T) {
 	assert.NotContains(t, storedBody(t, responsesContext), dto.GatewayEnvelopePrefix)
 }
 
+func TestStripCarrierFromRequestRemovesGeminiCarrier(t *testing.T) {
+	body := `{"contents":[{"role":"model","parts":[{"text":"answer","thoughtSignature":"newapi:v2:opaque"},{"text":"other","thoughtSignature":"native"}]}]}`
+	ctx := carrierTestContext(t, body)
+	require.True(t, StripCarrierFromRequest(ctx))
+	require.NotContains(t, storedBody(t, ctx), dto.GatewayEnvelopePrefix)
+	require.Contains(t, storedBody(t, ctx), "native")
+}
+
 func TestStripCarrierFromRequestLeavesClientValuesAlone(t *testing.T) {
 	body := `{"model":"claude","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"native","signature":"client-signature"}]}]}`
 	c := carrierTestContext(t, body)

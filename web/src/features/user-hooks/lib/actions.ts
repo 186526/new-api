@@ -55,15 +55,9 @@ export function hookErrorCode(error: unknown): string | undefined {
   return error.response?.data.code
 }
 
-export function hookErrorText(error: unknown, fallback: string): string {
+function hookErrorText(error: unknown, fallback: string): string {
   if (!isAxiosError<UserHookErrorBody>(error)) return fallback
   return error.response?.data.message ?? fallback
-}
-
-export function hookConflictRevision(error: unknown): number | undefined {
-  if (hookErrorCode(error) !== 'user_hook_revision_conflict') return undefined
-  if (!isAxiosError<UserHookErrorBody>(error)) return undefined
-  return error.response?.data.data?.revision
 }
 
 export async function loadScript(

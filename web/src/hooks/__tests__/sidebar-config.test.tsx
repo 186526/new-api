@@ -220,6 +220,21 @@ describe('user hook sidebar entry', () => {
 })
 
 describe('Hook sidebar entries', () => {
+  it.each([
+    [undefined, true],
+    [{ admin: { enabled: false, setting: true } }, false],
+  ])(
+    'defaults a legacy Hook setting to the Root Admin group (%j)',
+    (admin, visible) => {
+      const { result } = sidebarFor(admin)
+      expect(
+        sidebarItems(result.current).some(
+          (item) => item.title === 'Gateway Hook'
+        )
+      ).toBe(visible)
+    }
+  )
+
   it('shows User Hook and Gateway Hook for legacy configurations', () => {
     const { result } = sidebarFor(
       {

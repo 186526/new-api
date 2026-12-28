@@ -1,8 +1,12 @@
 # English translations
 
 # Errors returned to AI clients
+playground.dubias_invalid: "Invalid model fingerprint request."
+playground.dubias_unavailable: "Model fingerprint analysis is temporarily unavailable."
 gateway.budget_unbounded: "Cannot determine the maximum charge for this request."
 gateway.budget_exceeded: "The request would exceed the configured spending limit."
+gateway.request_plugin_failed: "Request processing failed. Please try again later."
+gateway.request_rejected: "The request was rejected by a gateway rule."
 gateway.budget_unavailable: "The shared budget service is unavailable. Please retry later."
 gateway.budget_session_required: "A session identifier is required for this spending limit."
 gateway.virtual_denied: "No permitted model can handle this request."
@@ -34,6 +38,8 @@ distributor.invalid_request_parse_model: "unable to parse model"
 quota.user_insufficient: "Insufficient user quota, remaining quota: {{.Remaining}}"
 quota.pre_consume_insufficient: "Not enough quota to pre-consume for this request: {{.Remaining}} remaining, {{.Required}} required"
 quota.subscription_insufficient: "Subscription quota is insufficient or no subscription is configured: {{.Error}}"
+invitation.unavailable: "Invitation unavailable or details invalid"
+relay.upstream_no_output: "The upstream closed the stream without output"
 relay.model_price_not_configured: "Model {{.Model}} has not been priced by the administrator yet. Please contact the site administrator to enable this model."
 relay.model_price_not_configured_admin: "Model {{.Model}} price not configured. Go to System Settings → Operation Settings to enable self-use mode, or configure the model price in System Settings → Group & Model Pricing."
 relay.task_usage_price_unsupported: "Model {{.Model}} uses a task usage expression; configure ordinary relay pricing and separate plugin billing expressions"

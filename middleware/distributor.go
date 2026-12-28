@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -220,8 +221,7 @@ func channelMatchesExpectedTaskPlugin(c *gin.Context, channel *model.Channel, ex
 	if !exists || !ok || pinned.Generation == nil || pinned.Plugin == nil || pinned.Plugin.Meta.Key != expected {
 		return false
 	}
-	plugin, ok := pinned.Generation.GetByChannelType(channel.Type)
-	return ok && plugin == pinned.Plugin
+	return pinned.Generation.HasChannelPlugin(channel.Type, pinned.Plugin)
 }
 
 func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, expected string) (jsplugin.ProtocolBinding, bool) {
@@ -257,8 +257,7 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 			}
 			continue
 		}
-		plugin, indexed := pinned.Generation.GetByChannelType(channel.Type)
-		if indexed && plugin == candidate.Plugin {
+		if selected.Plugin == nil && pinned.Generation.HasChannelPlugin(channel.Type, candidate.Plugin) {
 			selected = candidate
 		}
 	}
@@ -318,7 +317,25 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	// The console playground names the API path it relays, so every route family
 	// below matches the canonical path rather than the /pg prefix.
 	path := relayconstant.PlaygroundAPIPath(c.Request.URL.Path)
-	if modelName := c.GetString("resolved_task_model"); modelName != "" {
+	if path == "/v1/batches" && c.Request.Method == http.MethodPost {
+		var request struct {
+			FileID string `json:"input_file_id"`
+		}
+		if err := common.UnmarshalBodyReusable(c, &request); err != nil {
+			return nil, false, err
+		}
+		file, err := model.OwnedBatchFile(c.Request.Context(), request.FileID, common.GetContextKeyInt(c, constant.ContextKeyUserId))
+		if err != nil {
+			return nil, false, errors.New("batch file unavailable")
+		}
+		service.GetChannelConstraints(c).AddPin(taskdto.ChannelPin{ChannelId: file.ChannelID, Source: taskdto.PinSourceOriginTask, Rank: taskdto.PinRankOriginTask, RetryMode: taskdto.PinRetrySingleAttempt})
+		modelRequest.Model = file.Model
+	} else if path == "/v1/files" && c.Request.Method == http.MethodPost && common.IsMultipartFormContentType(c.GetHeader("Content-Type")) {
+		modelRequest.Model, err = batchUploadModel(c)
+		if err != nil {
+			return nil, false, err
+		}
+	} else if modelName := c.GetString("resolved_task_model"); modelName != "" {
 		modelRequest.Model = modelName
 	} else if strings.Contains(path, "/mj/") {
 		relayMode := relayconstant.Path2RelayModeMidjourney(path)
@@ -660,4 +677,40 @@ func extractModelNameFromGeminiPath(path string) string {
 
 	// 返回模型名部分
 	return path[startIndex : startIndex+colonIndex]
+}
+
+// Only the first model selects the upload channel. Submission authenticates
+// the file owner and validates every model against the selected channel.
+func batchUploadModel(ctx *gin.Context) (string, error) {
+	form, err := common.ParseMultipartFormReusable(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer form.RemoveAll()
+	if len(form.Value["model"]) > 0 {
+		return form.Value["model"][0], nil
+	}
+	if len(form.File["file"]) != 1 || !slices.Contains(form.Value["purpose"], "batch") {
+		return "", nil
+	}
+	file, err := form.File["file"][0].Open()
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64<<10), 8<<20)
+	for scanner.Scan() {
+		if len(strings.TrimSpace(scanner.Text())) == 0 {
+			continue
+		}
+		var row struct {
+			Body ModelRequest `json:"body"`
+		}
+		if err := common.Unmarshal(scanner.Bytes(), &row); err != nil {
+			return "", err
+		}
+		return row.Body.Model, nil
+	}
+	return "", scanner.Err()
 }

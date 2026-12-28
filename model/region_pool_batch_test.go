@@ -133,3 +133,85 @@ func userQuota(t *testing.T, db *gorm.DB) int64 {
 	require.NoError(t, db.Raw("SELECT quota FROM users WHERE id = 1").Scan(&quota).Error)
 	return quota
 }
+
+func TestRegionPendingWriteRejectionKeepsEvidenceOfLostSnapshot(t *testing.T) {
+	db := openRegionBatchFixture(t)
+	server := useUserCacheMiniRedis(t)
+	grantTestLease(t, common.Region, RegionSubjectUser, "1", 100)
+	require.NoError(t, spendRegionLease(RegionSubjectUser, "1", 20))
+	first, err := NextRegionReport(common.Region, RegionSubjectUser, "1")
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	server.SetError("OOM command not allowed when used memory > maxmemory")
+	require.ErrorContains(t, SavePendingRegionReport(first), "OOM")
+	server.SetError("")
+	pending, err := PendingRegionReports(common.Region)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+	next, err := NextRegionReport(common.Region, RegionSubjectUser, "1")
+	require.NoError(t, err)
+	require.Nil(t, next)
+	require.Equal(t, "20", regionLeaseHash(t, common.Region, RegionSubjectUser, "1")["LastReported"])
+
+	require.NoError(t, spendRegionLease(RegionSubjectUser, "1", 3))
+	second, err := NextRegionReport(common.Region, RegionSubjectUser, "1")
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	require.Equal(t, first.Seq+1, second.Seq)
+	require.EqualValues(t, 3, second.Delta)
+	require.NoError(t, SavePendingRegionReport(second))
+	monitor := NewRegionPoolMonitor(common.Region)
+	require.Empty(t, monitorSnapshot(t, monitor).Mismatches)
+	require.NoError(t, ReportRegionBatch(common.Region, RegionSubjectUser, "1", second.Seq, second.Delta))
+	require.NoError(t, ClearPendingRegionReport(common.Region, RegionSubjectUser, "1", second.Seq))
+	require.Empty(t, monitorSnapshot(t, monitor).Mismatches)
+	require.Empty(t, monitorSnapshot(t, monitor).Mismatches)
+	require.Equal(t, []RegionMismatch{{Reason: "missing_event", Direction: "central_higher", Subjects: 1, Quota: 20}}, monitorSnapshot(t, monitor).Mismatches)
+	require.EqualValues(t, 100, userQuota(t, db))
+	require.Equal(t, "23", regionLeaseHash(t, common.Region, RegionSubjectUser, "1")["LastReported"])
+}
+
+func monitorSnapshot(t *testing.T, monitor *RegionPoolMonitor) RegionPoolSnapshot {
+	t.Helper()
+	stats, err := monitor.Snapshot(t.Context())
+	require.NoError(t, err)
+	return stats[RegionSubjectUser]
+}
+
+func TestRegionReportRedisRejectionAfterInsertAndRedelivery(t *testing.T) {
+	db := openRegionBatchFixture(t)
+	server := useUserCacheMiniRedis(t)
+	grantTestLease(t, common.Region, RegionSubjectUser, "1", 100)
+	require.NoError(t, spendRegionLease(RegionSubjectUser, "1", 20))
+	batch, err := NextRegionReport(common.Region, RegionSubjectUser, "1")
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	require.NoError(t, SavePendingRegionReport(batch))
+	server.SetError("OOM command not allowed when used memory > maxmemory")
+	require.ErrorContains(t, ReportRegionBatch(common.Region, RegionSubjectUser, "1", batch.Seq, batch.Delta), "OOM")
+	server.SetError("")
+	var events []RegionQuotaEvent
+	require.NoError(t, db.Find(&events).Error)
+	require.Len(t, events, 1)
+	require.Zero(t, events[0].AppliedAt)
+	require.NoError(t, ReportRegionBatch(common.Region, RegionSubjectUser, "1", batch.Seq, batch.Delta))
+	require.NoError(t, ClearPendingRegionReport(common.Region, RegionSubjectUser, "1", batch.Seq))
+	monitor := NewRegionPoolMonitor(common.Region)
+	for range 2 {
+		require.Empty(t, monitorSnapshot(t, monitor).Mismatches)
+	}
+	require.Equal(t, []RegionMismatch{{Reason: "recorded", Direction: "central_higher", Subjects: 1, Quota: 20}}, monitorSnapshot(t, monitor).Mismatches)
+	count, err := ApplyRegionEvents(10)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.NoError(t, ReportRegionBatch(common.Region, RegionSubjectUser, "1", batch.Seq, batch.Delta))
+	count, err = ApplyRegionEvents(10)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	require.Equal(t, []RegionMismatch{{Reason: "applied", Direction: "central_higher", Subjects: 1, Quota: 20}}, monitorSnapshot(t, monitor).Mismatches)
+	require.NoError(t, db.Find(&events).Error)
+	require.Len(t, events, 1)
+	require.Positive(t, events[0].AppliedAt)
+	require.EqualValues(t, 80, userQuota(t, db))
+	require.False(t, common.RDB.HExists(t.Context(), poolRegionKey(common.Region, RegionSubjectUser, "1"), "Reported").Val())
+}

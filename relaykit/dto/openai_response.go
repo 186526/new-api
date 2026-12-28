@@ -87,6 +87,7 @@ type ChatCompletionsStreamResponseChoice struct {
 }
 
 type ChatCompletionsStreamResponseChoiceDelta struct {
+	ReasoningDetails json.RawMessage    `json:"reasoning_details,omitempty"`
 	Content          *string            `json:"content,omitempty"`
 	ReasoningContent *string            `json:"reasoning_content,omitempty"`
 	Reasoning        *string            `json:"reasoning,omitempty"`
@@ -261,7 +262,37 @@ type OpenAIVideoResponse struct {
 	Purpose   string `json:"purpose" example:"fine-tune"`
 }
 
+func (details InputTokenDetails) MarshalJSON() ([]byte, error) {
+	type plain InputTokenDetails
+	var count *int
+	if details.CacheReadReported || details.CachedTokens != 0 {
+		count = &details.CachedTokens
+	}
+	return json.Marshal(struct {
+		Cached *int `json:"cached_tokens,omitempty"`
+		plain
+	}{plain: plain(details), Cached: count})
+}
+
+// Retain an explicit zero separately from an absent or null cache count.
+func (details *InputTokenDetails) UnmarshalJSON(data []byte) error {
+	type plain InputTokenDetails
+	fields := struct {
+		*plain
+		Cached *int `json:"cached_tokens"`
+	}{plain: (*plain)(details)}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	details.CacheReadReported = fields.Cached != nil
+	if fields.Cached != nil {
+		details.CachedTokens = *fields.Cached
+	}
+	return nil
+}
+
 type InputTokenDetails struct {
+	CacheReadReported    bool                `json:"-"`
 	CachedTokens         int                 `json:"cached_tokens"`
 	CachedTokensDetails  *CachedTokenDetails `json:"cached_tokens_details,omitempty"`
 	CachedCreationTokens int                 `json:"cached_creation_tokens,omitempty"`

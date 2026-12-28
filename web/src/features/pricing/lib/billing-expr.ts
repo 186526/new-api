@@ -29,9 +29,9 @@ For commercial licensing, please contact support@quantumnous.com
 
 import type { BillingUsageSchema } from '../types'
 import {
-  readTokenTierChain,
   readTaskTierChain,
   readTimeTokenPricing,
+  readTokenTierChain,
   type TokenTier,
 } from './billing-expression/display'
 import { compileBillingExpression } from './billing-expression/parser'
@@ -39,231 +39,62 @@ import {
   splitExpressionAtTopLevel,
   unwrapExpressionParens,
 } from './billing-expression/structure'
+import { BILLING_VAR_KEY_TO_FIELD } from './billing-variables'
+import {
+  isTimeValueInRange,
+  MATCH_CONTAINS,
+  MATCH_EQ,
+  MATCH_EXISTS,
+  MATCH_GT,
+  MATCH_GTE,
+  MATCH_LT,
+  MATCH_LTE,
+  MATCH_RANGE,
+  NUMERIC_LITERAL_REGEX,
+  type RequestCondition,
+  type RequestRuleGroup,
+  type RequestRuleTrace,
+  type TimeCondition,
+  type TimeFunc,
+} from './request-rule-types'
 
-// ---------------------------------------------------------------------------
-// Variable registry
-// ---------------------------------------------------------------------------
-
-export type BillingVar = {
-  key: string
-  field: string | null
-  tierField: string | null
-  label: string
-  shortLabel: string
-  side: 'input' | 'output' | 'condition'
-  isBase?: boolean
-  isConditionOnly?: boolean
-  group?: string
-}
-
-export const BILLING_VARS: BillingVar[] = [
-  {
-    key: 'p',
-    field: 'inputPrice',
-    tierField: 'input_unit_cost',
-    label: 'Input price',
-    shortLabel: 'Input',
-    side: 'input',
-    isBase: true,
-  },
-  {
-    key: 'c',
-    field: 'outputPrice',
-    tierField: 'output_unit_cost',
-    label: 'Completion price',
-    shortLabel: 'Output',
-    side: 'output',
-    isBase: true,
-  },
-  {
-    key: 'len',
-    field: null,
-    tierField: null,
-    label: 'Input length',
-    shortLabel: 'Length',
-    side: 'condition',
-    isConditionOnly: true,
-  },
-  {
-    key: 'cr',
-    field: 'cacheReadPrice',
-    tierField: 'cache_read_unit_cost',
-    label: 'Cache read price',
-    shortLabel: 'Cache Read',
-    side: 'input',
-    group: 'cache',
-  },
-  {
-    key: 'cc',
-    field: 'cacheCreatePrice',
-    tierField: 'cache_create_unit_cost',
-    label: 'Cache create price',
-    shortLabel: 'Cache Write',
-    side: 'input',
-    group: 'cache',
-  },
-  {
-    key: 'img_cr',
-    field: 'imageCachePrice',
-    tierField: 'image_cache_unit_cost',
-    label: 'Image cache input price',
-    shortLabel: 'Image Cache',
-    side: 'input',
-    group: 'cache',
-  },
-  {
-    key: 'cc1h',
-    field: 'cacheCreate1hPrice',
-    tierField: 'cache_create_1h_unit_cost',
-    label: 'Cache create (1h) price',
-    shortLabel: 'Cache Write (1h)',
-    side: 'input',
-    group: 'cache',
-  },
-  {
-    key: 'cc12h',
-    field: 'cacheCreate12hPrice',
-    tierField: 'cache_create_12h_unit_cost',
-    label: 'Cache create (12h) price',
-    shortLabel: 'Cache Write (12h)',
-    side: 'input',
-    group: 'cache',
-  },
-  {
-    key: 'img',
-    field: 'imagePrice',
-    tierField: 'image_unit_cost',
-    label: 'Image input price',
-    shortLabel: 'Image In',
-    side: 'input',
-    group: 'media',
-  },
-  {
-    key: 'img_o',
-    field: 'imageOutputPrice',
-    tierField: 'image_output_unit_cost',
-    label: 'Image output price',
-    shortLabel: 'Image Out',
-    side: 'output',
-    group: 'media',
-  },
-  {
-    key: 'ai',
-    field: 'audioInputPrice',
-    tierField: 'audio_input_unit_cost',
-    label: 'Audio input price',
-    shortLabel: 'Audio In',
-    side: 'input',
-    group: 'media',
-  },
-  {
-    key: 'ao',
-    field: 'audioOutputPrice',
-    tierField: 'audio_output_unit_cost',
-    label: 'Audio output price',
-    shortLabel: 'Audio Out',
-    side: 'output',
-    group: 'media',
-  },
-]
-
-/** Vars that have real price fields (excludes condition-only vars like `len`) */
-export const BILLING_PRICING_VARS: BillingVar[] = BILLING_VARS.filter(
-  (v) => !v.isConditionOnly
-)
-
-/** Vars valid in tier conditions (`p`, `c`, `len`) */
-export const BILLING_CONDITION_VARS: string[] = BILLING_VARS.filter(
-  (v) => v.isBase || v.isConditionOnly
-).map((v) => v.key)
-
-const BILLING_VAR_KEY_TO_FIELD = Object.fromEntries(
-  BILLING_PRICING_VARS.map((v) => [v.key, v.field as string])
-) as Record<string, string>
-
-export const BILLING_EXTRA_VARS: BillingVar[] = BILLING_VARS.filter(
-  (v) => !v.isBase && !v.isConditionOnly
-)
-
-export const BILLING_CACHE_VAR_MAP = BILLING_EXTRA_VARS.map((v) => ({
-  field: v.tierField as string,
-  exprVar: v.key,
-}))
-
-/** Long-lived cache writes cost a fixed multiple of the `cc` write price. */
-export const CLAUDE_CACHE_CREATION_1H_MULTIPLIER = 6 / 3.75
-export const OPENAI_CACHE_CREATION_12H_MULTIPLIER = 2
-
-// ---------------------------------------------------------------------------
-// Request rule constants
-// ---------------------------------------------------------------------------
-
-export const SOURCE_PARAM = 'param'
-export const SOURCE_HEADER = 'header'
-export const SOURCE_TIME = 'time'
-
-export const MATCH_EQ = 'eq'
-export const MATCH_CONTAINS = 'contains'
-export const MATCH_GT = 'gt'
-export const MATCH_GTE = 'gte'
-export const MATCH_LT = 'lt'
-export const MATCH_LTE = 'lte'
-export const MATCH_EXISTS = 'exists'
-export const MATCH_RANGE = 'range'
-
-export const TIME_FUNCS = ['hour', 'minute', 'weekday', 'month', 'day'] as const
-export type TimeFunc = (typeof TIME_FUNCS)[number]
-
-export const COMMON_TIMEZONES: { value: string; label: string }[] = [
-  { value: 'Asia/Shanghai', label: 'UTC+8 Shanghai (Asia/Shanghai)' },
-  { value: 'UTC', label: 'UTC' },
-  { value: 'America/New_York', label: 'UTC-5 New York (America/New_York)' },
-  {
-    value: 'America/Los_Angeles',
-    label: 'UTC-8 Los Angeles (America/Los_Angeles)',
-  },
-  { value: 'America/Chicago', label: 'UTC-6 Chicago (America/Chicago)' },
-  { value: 'Europe/London', label: 'UTC+0 London (Europe/London)' },
-  { value: 'Europe/Berlin', label: 'UTC+1 Berlin (Europe/Berlin)' },
-  { value: 'Asia/Tokyo', label: 'UTC+9 Tokyo (Asia/Tokyo)' },
-  { value: 'Asia/Singapore', label: 'UTC+8 Singapore (Asia/Singapore)' },
-  { value: 'Asia/Seoul', label: 'UTC+9 Seoul (Asia/Seoul)' },
-  { value: 'Australia/Sydney', label: 'UTC+10 Sydney (Australia/Sydney)' },
-]
-
-const NUMERIC_LITERAL_REGEX = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
-
-export type ParamHeaderCondition = {
-  source: 'param' | 'header'
-  path: string
-  mode: string
-  value: string
-}
-
-export type TimeCondition = {
-  source: 'time'
-  timeFunc: TimeFunc
-  timezone: string
-  mode: string
-  value: string
-  rangeStart: string
-  rangeEnd: string
-}
-
-export type RequestCondition = TimeCondition | ParamHeaderCondition
-
-export type RequestRuleGroup = {
-  conditions: RequestCondition[]
-  multiplier: string
-  conditionText?: string
-  matched?: boolean
-}
-
-export type RequestRuleTrace = {
-  cond: string
-  multiplier: number
-  matched: boolean
-}
+export {
+  BILLING_CACHE_VAR_MAP,
+  BILLING_EXTRA_VARS,
+  BILLING_PRICING_VARS,
+  BILLING_VARS,
+  CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
+  OPENAI_CACHE_CREATION_12H_MULTIPLIER,
+  type BillingVar,
+} from './billing-variables'
+export {
+  buildRequestRuleExpr,
+  createEmptyCondition,
+  createEmptyRuleGroup,
+  createEmptyTimeCondition,
+  getRequestRuleMatchOptions,
+} from './request-rule-builder'
+export {
+  COMMON_TIMEZONES,
+  MATCH_CONTAINS,
+  MATCH_EQ,
+  MATCH_EXISTS,
+  MATCH_GT,
+  MATCH_GTE,
+  MATCH_LT,
+  MATCH_LTE,
+  MATCH_RANGE,
+  SOURCE_HEADER,
+  SOURCE_PARAM,
+  SOURCE_TIME,
+  TIME_FUNCS,
+  type ParamHeaderCondition,
+  type RequestCondition,
+  type RequestRuleGroup,
+  type RequestRuleTrace,
+  type TimeCondition,
+  type TimeFunc,
+} from './request-rule-types'
 
 export type TierCondition = {
   var: 'p' | 'c' | 'len'
@@ -378,25 +209,6 @@ function parseExprLiteral(raw: string): string | null {
   } catch {
     return null
   }
-}
-
-// Time function value domains. Values outside these ranges are invalid for
-// the corresponding time function (e.g. hour() is 0-23) and would otherwise
-// produce always-true conditions like hour >= -1 || hour < -5.
-const TIME_FUNC_RANGES: Record<TimeFunc, [number, number]> = {
-  hour: [0, 23],
-  minute: [0, 59],
-  weekday: [0, 6],
-  month: [1, 12],
-  day: [1, 31],
-}
-
-function isTimeValueInRange(timeFunc: TimeFunc, text: string): boolean {
-  if (!NUMERIC_LITERAL_REGEX.test(text)) return false
-  const value = Number(text)
-  if (!Number.isInteger(value)) return false
-  const [min, max] = TIME_FUNC_RANGES[timeFunc]
-  return value >= min && value <= max
 }
 
 function tryParseTimeCondition(expr: string): RequestCondition | null {
@@ -657,217 +469,4 @@ export function combineBillingExpr(
   if (!base) return ''
   if (!rules) return base
   return `(${base}) * ${rules}`
-}
-
-// ---------------------------------------------------------------------------
-// Editor: empty constructors
-// ---------------------------------------------------------------------------
-
-export function createEmptyCondition(): ParamHeaderCondition {
-  return { source: 'param', path: '', mode: MATCH_EQ, value: '' }
-}
-
-export function createEmptyTimeCondition(): TimeCondition {
-  return {
-    source: 'time',
-    timeFunc: 'hour',
-    timezone: 'Asia/Shanghai',
-    mode: MATCH_GTE,
-    value: '',
-    rangeStart: '',
-    rangeEnd: '',
-  }
-}
-
-export function createEmptyRuleGroup(): RequestRuleGroup {
-  return { conditions: [createEmptyCondition()], multiplier: '' }
-}
-
-export function createEmptyTimeRuleGroup(): RequestRuleGroup {
-  return { conditions: [createEmptyTimeCondition()], multiplier: '' }
-}
-
-// ---------------------------------------------------------------------------
-// Editor: match option helpers
-// ---------------------------------------------------------------------------
-
-export type MatchOption = { value: string; labelKey: string }
-
-export function getRequestRuleMatchOptions(source: string): MatchOption[] {
-  if (source === SOURCE_TIME) {
-    return [
-      { value: MATCH_EQ, labelKey: 'Equals' },
-      { value: MATCH_GTE, labelKey: 'Greater than or equal' },
-      { value: MATCH_LT, labelKey: 'Less than' },
-      { value: MATCH_RANGE, labelKey: 'Overnight range' },
-    ]
-  }
-  const base: MatchOption[] = [
-    { value: MATCH_EQ, labelKey: 'Equals' },
-    { value: MATCH_CONTAINS, labelKey: 'Contains' },
-    { value: MATCH_EXISTS, labelKey: 'Exists' },
-  ]
-  if (source === SOURCE_HEADER) return base
-  return [
-    ...base,
-    { value: MATCH_GT, labelKey: 'Greater than' },
-    { value: MATCH_GTE, labelKey: 'Greater than or equal' },
-    { value: MATCH_LT, labelKey: 'Less than' },
-    { value: MATCH_LTE, labelKey: 'Less than or equal' },
-  ]
-}
-
-// ---------------------------------------------------------------------------
-// Editor: normalize a single condition
-// ---------------------------------------------------------------------------
-
-function isTimeFunc(value: unknown): value is TimeFunc {
-  return typeof value === 'string' && TIME_FUNCS.includes(value as TimeFunc)
-}
-
-export function normalizeCondition(
-  cond: Partial<RequestCondition> | null | undefined
-): RequestCondition {
-  let source: RequestCondition['source'] = 'param'
-  if (cond?.source === 'time') {
-    source = 'time'
-  } else if (cond?.source === 'header') {
-    source = 'header'
-  }
-
-  if (source === 'time') {
-    const timeCond = cond as Partial<TimeCondition> | null | undefined
-    const timeFunc: TimeFunc = isTimeFunc(timeCond?.timeFunc)
-      ? timeCond.timeFunc
-      : 'hour'
-    const options = getRequestRuleMatchOptions(SOURCE_TIME)
-    const mode = options.some((item) => item.value === timeCond?.mode)
-      ? (timeCond?.mode as string)
-      : MATCH_GTE
-    return {
-      source: 'time',
-      timeFunc,
-      timezone: timeCond?.timezone || 'Asia/Shanghai',
-      mode,
-      value: timeCond?.value == null ? '' : String(timeCond.value),
-      rangeStart:
-        timeCond?.rangeStart == null ? '' : String(timeCond.rangeStart),
-      rangeEnd: timeCond?.rangeEnd == null ? '' : String(timeCond.rangeEnd),
-    }
-  }
-
-  const phCond = cond as Partial<ParamHeaderCondition> | null | undefined
-  const options = getRequestRuleMatchOptions(source)
-  const mode = options.some((item) => item.value === phCond?.mode)
-    ? (phCond?.mode as string)
-    : MATCH_EQ
-  return {
-    source,
-    path: phCond?.path || '',
-    mode,
-    value: phCond?.value == null ? '' : String(phCond.value),
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Editor: build expression strings
-// ---------------------------------------------------------------------------
-
-function buildExprLiteral(mode: string, value: string): string {
-  const text = String(value || '').trim()
-  if (mode === MATCH_CONTAINS) return JSON.stringify(text)
-  if (text === 'true' || text === 'false') return text
-  if (NUMERIC_LITERAL_REGEX.test(text)) return text
-  return JSON.stringify(text)
-}
-
-function buildTimeConditionExpr(cond: TimeCondition): string {
-  const normalized = normalizeCondition(cond) as TimeCondition
-  const { timeFunc, timezone, mode } = normalized
-  const tz = JSON.stringify(timezone)
-  const fn = `${timeFunc}(${tz})`
-
-  if (mode === MATCH_RANGE) {
-    const s = normalized.rangeStart.trim()
-    const e = normalized.rangeEnd.trim()
-    if (!isTimeValueInRange(timeFunc, s) || !isTimeValueInRange(timeFunc, e)) {
-      return ''
-    }
-    // Overnight range (start > end) crosses the day boundary, e.g. 21-6.
-    // A within-day range (start <= end), e.g. 9-12, must use && so the
-    // condition is not a tautology that always applies the multiplier.
-    const sNum = Number(s)
-    const eNum = Number(e)
-    if (sNum > eNum) {
-      return `${fn} >= ${s} || ${fn} < ${e}`
-    }
-    return `${fn} >= ${s} && ${fn} < ${e}`
-  }
-  const v = normalized.value.trim()
-  if (!isTimeValueInRange(timeFunc, v)) return ''
-  const opMap: Record<string, string> = {
-    [MATCH_EQ]: '==',
-    [MATCH_GTE]: '>=',
-    [MATCH_LT]: '<',
-  }
-  return `${fn} ${opMap[mode] || '=='} ${v}`
-}
-
-function buildRequestConditionExpr(cond: RequestCondition): string {
-  if (cond.source === 'time') return buildTimeConditionExpr(cond)
-  const normalized = normalizeCondition(cond) as ParamHeaderCondition
-  const path = normalized.path.trim()
-  if (!path) return ''
-
-  const sourceExpr =
-    normalized.source === 'header'
-      ? `header(${JSON.stringify(path)})`
-      : `param(${JSON.stringify(path)})`
-
-  switch (normalized.mode) {
-    case MATCH_EXISTS:
-      return normalized.source === 'header'
-        ? `${sourceExpr} != ""`
-        : `${sourceExpr} != nil`
-    case MATCH_CONTAINS:
-      return normalized.source === 'header'
-        ? `has(${sourceExpr}, ${buildExprLiteral(normalized.mode, normalized.value)})`
-        : `${sourceExpr} != nil && has(${sourceExpr}, ${buildExprLiteral(normalized.mode, normalized.value)})`
-    case MATCH_GT:
-    case MATCH_GTE:
-    case MATCH_LT:
-    case MATCH_LTE: {
-      const opMap: Record<string, string> = {
-        [MATCH_GT]: '>',
-        [MATCH_GTE]: '>=',
-        [MATCH_LT]: '<',
-        [MATCH_LTE]: '<=',
-      }
-      const numText = String(normalized.value).trim()
-      if (!NUMERIC_LITERAL_REGEX.test(numText)) return ''
-      return `${sourceExpr} != nil && ${sourceExpr} ${opMap[normalized.mode]} ${numText}`
-    }
-    case MATCH_EQ:
-    default:
-      return `${sourceExpr} == ${buildExprLiteral(normalized.mode, normalized.value)}`
-  }
-}
-
-function buildRuleGroupFactor(group: RequestRuleGroup): string {
-  const multiplier = (group.multiplier || '').trim()
-  if (!NUMERIC_LITERAL_REGEX.test(multiplier)) return ''
-  const condExprs = (group.conditions || [])
-    .map(buildRequestConditionExpr)
-    .filter(Boolean)
-  if (condExprs.length === 0) return ''
-
-  const combined =
-    condExprs.length === 1
-      ? condExprs[0]
-      : condExprs.map((e) => (e.includes(' || ') ? `(${e})` : e)).join(' && ')
-  return `(${combined} ? ${multiplier} : 1)`
-}
-
-export function buildRequestRuleExpr(groups: RequestRuleGroup[]): string {
-  return (groups || []).map(buildRuleGroupFactor).filter(Boolean).join(' * ')
 }

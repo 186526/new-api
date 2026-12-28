@@ -37,6 +37,7 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
+            pluginkit/go.sum
 
       - name: Create frontend embed placeholder
         run: |
@@ -68,7 +69,37 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
-      - name: Test root, relaykit, and tokenkit modules
+      - name: Vet and build pluginkit independently
+        working-directory: pluginkit
+        run: go vet ./... && go build ./...
+
+      - name: Check static production binary and run without AVX
+        env:
+          CGO_ENABLED: '0'
+          GOAMD64: v1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user redis-tools
+          binary="$RUNNER_TEMP/new-api"
+          go build -tags no_web_assets,hookjs_wasi -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -o "$binary" .
+          readelf -d "$binary" > "$RUNNER_TEMP/dynamic.txt"
+          if grep -q NEEDED "$RUNNER_TEMP/dynamic.txt"; then exit 1; fi
+          qemu-x86_64 -cpu Nehalem "$binary" --version
+          qemu-x86_64 -cpu Nehalem "$binary" plugin lint plugins/tasks/sora/plugin.js
+
+      - name: Prepare isolated replay tests
+        run: |
+          # Extract only the executable package. Test fixtures own their Unix
+          # sockets and must not rely on a system service or a shared port.
+          work="$(mktemp -d "$RUNNER_TEMP/replay.XXXXXX")"
+          (cd "$work" && apt-get download redis-server redis-tools)
+          for package in "$work"/*.deb; do dpkg-deb -x "$package" "$work"; done
+          "$work/usr/bin/redis-server" --version
+          echo "$work/usr/bin" >> "$GITHUB_PATH"
+          go build -o "$work/replay-baseline" ./service/replay/cmd/replay-baseline
+          echo "REPLAY_TEST_BINARY=$work/replay-baseline" >> "$GITHUB_ENV"
+
+      - name: Test all four Go modules
         run: make test
 
       - name: Test the bundled QuickJS Hook runtime
@@ -103,6 +134,15 @@ jobs:
 
       - name: Typecheck
         run: bun check -b
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Check unused code and dependencies
+        run: bun run knip
+
+      - name: Build dashboard
+        run: bun run build
 
       - name: Format
         run: bun run format:check

@@ -21,128 +21,37 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerMessage } from '@/lib/server-error-message'
 
 import {
   copyChannel,
   deleteChannel,
-  testChannel,
   updateChannel,
   updateChannelStatus,
-  batchUpdateChannelStatus,
-  batchDeleteChannels,
-  batchSetChannelTag,
-  enableTagChannels,
-  disableTagChannels,
-  deleteDisabledChannels,
-  fixChannelAbilities,
   editTagChannels,
-  testAllChannels,
-  updateAllChannelsBalance,
 } from '../api'
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
-import type { ChannelTestResponse, CopyChannelParams } from '../types'
+import type { CopyChannelParams } from '../types'
+import { channelsQueryKeys } from './channel-query-keys'
 
-// ============================================================================
-// Query Keys
-// ============================================================================
-
-export const channelsQueryKeys = {
-  all: ['channels'] as const,
-  defaultBaseURLs: () =>
-    [...channelsQueryKeys.all, 'default_base_urls'] as const,
-  lists: () => [...channelsQueryKeys.all, 'list'] as const,
-  list: (params: Record<string, unknown>) =>
-    [...channelsQueryKeys.lists(), params] as const,
-  details: () => [...channelsQueryKeys.all, 'detail'] as const,
-  detail: (id: number) => [...channelsQueryKeys.details(), id] as const,
-  // The endpoint support notice answers from the channel type, so a saved type
-  // change has to drop it. It sits under `all` so a whole-tree refresh, such as
-  // the upstream model update, also drops it.
-  endpointSupport: (id: number) =>
-    [...channelsQueryKeys.all, 'endpoint-support', id] as const,
-}
-
-function getChannelTestResponseTime(
-  response: ChannelTestResponse
-): number | undefined {
-  const responseTime = response.data?.response_time
-  if (typeof responseTime === 'number' && Number.isFinite(responseTime)) {
-    return responseTime
-  }
-
-  if (
-    typeof response.time === 'number' &&
-    Number.isFinite(response.time) &&
-    response.time > 0
-  ) {
-    return Math.round(response.time * 1000)
-  }
-
-  return undefined
-}
-
-function formatChannelTestDuration(responseTime?: number): string | undefined {
-  if (responseTime === undefined) return undefined
-
-  if (responseTime >= 1000) {
-    return `${(responseTime / 1000).toFixed(2)} s`
-  }
-
-  return `${Math.max(1, Math.round(responseTime))} ms`
-}
-
-function getChannelTestLabel(options?: {
-  channelName?: string
-  testModel?: string
-}): string {
-  const channelName = options?.channelName?.trim()
-  const testModel = options?.testModel?.trim()
-
-  if (channelName && testModel) {
-    return i18next.t('Channel {{name}} model {{model}}', {
-      name: channelName,
-      model: testModel,
-    })
-  }
-
-  if (channelName) {
-    return i18next.t('Channel {{name}}', { name: channelName })
-  }
-
-  if (testModel) {
-    return i18next.t('Model {{model}}', { model: testModel })
-  }
-
-  return i18next.t('Channel')
-}
-
-// ============================================================================
-// Single Channel Actions
-// ============================================================================
-
-/**
- * Drop the cached reads of one channel after it was saved. The endpoint support
- * notice answers from the channel type, which the drawer can change while
- * editing, so a stale entry would keep reporting the old type's protocols.
- */
-export function invalidateSavedChannel(
-  queryClient: QueryClient,
-  channelId: number
-): void {
-  queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-  queryClient.invalidateQueries({
-    queryKey: channelsQueryKeys.detail(channelId),
-  })
-  queryClient.invalidateQueries({
-    queryKey: channelsQueryKeys.endpointSupport(channelId),
-  })
-}
+export { channelsQueryKeys, invalidateSavedChannel } from './channel-query-keys'
+export { handleTestChannel } from './channel-test-action'
+export {
+  handleBatchDelete,
+  handleBatchEnable,
+  handleBatchDisable,
+  handleBatchSetTag,
+  handleEnableTagChannels,
+  handleDisableTagChannels,
+  handleDeleteAllDisabled,
+  handleFixAbilities,
+  handleTestAllChannels,
+  handleUpdateAllBalances,
+} from './channel-batch-actions'
 
 /**
  * Enable a channel
  */
-export async function handleEnableChannel(
+async function handleEnableChannel(
   id: number,
   queryClient?: QueryClient,
   onSuccess?: () => void
@@ -164,7 +73,7 @@ export async function handleEnableChannel(
 /**
  * Disable a channel
  */
-export async function handleDisableChannel(
+async function handleDisableChannel(
   id: number,
   queryClient?: QueryClient,
   onSuccess?: () => void
@@ -291,84 +200,6 @@ export async function handleUpdateTagField(
 }
 
 /**
- * Test channel connectivity
- */
-export async function handleTestChannel(
-  id: number,
-  options?: {
-    channelName?: string
-    testModel?: string
-    endpointType?: string
-    stream?: boolean
-    silent?: boolean
-  },
-  onTestComplete?: (
-    success: boolean,
-    responseTime?: number,
-    error?: string,
-    errorCode?: string
-  ) => void
-): Promise<void> {
-  const payload =
-    options && (options.testModel || options.endpointType || options.stream)
-      ? {
-          ...(options.testModel ? { model: options.testModel } : {}),
-          ...(options.endpointType
-            ? { endpoint_type: options.endpointType }
-            : {}),
-          ...(options.stream ? { stream: true } : {}),
-        }
-      : undefined
-
-  try {
-    const response = await testChannel(id, payload)
-    const responseTime = getChannelTestResponseTime(response)
-    const duration = formatChannelTestDuration(responseTime)
-    const target = getChannelTestLabel(options)
-    if (response.success) {
-      if (!options?.silent) {
-        toast.success(
-          i18next.t('{{target}} test succeeded', { target }),
-          duration
-            ? {
-                description: i18next.t('Response time: {{duration}}', {
-                  duration,
-                }),
-              }
-            : undefined
-        )
-      }
-      onTestComplete?.(true, responseTime)
-    } else {
-      const errorMsg =
-        getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)
-      if (!options?.silent) {
-        handleServerError(response, undefined, {
-          title: i18next.t('{{target}} test failed', { target }),
-          description: response.error_code
-            ? `${errorMsg} (${response.error_code})`
-            : errorMsg,
-        })
-      }
-      onTestComplete?.(false, responseTime, errorMsg, response.error_code)
-    }
-  } catch (_error: unknown) {
-    const err = _error as { response?: { data?: unknown } }
-    const errorMsg =
-      getServerMessage(err?.response?.data) ||
-      i18next.t(ERROR_MESSAGES.TEST_FAILED)
-    const target = getChannelTestLabel(options)
-    if (!options?.silent) {
-      handleServerError(_error, undefined, {
-        title: i18next.t('{{target}} test failed', { target }),
-        description: errorMsg,
-      })
-    }
-    onTestComplete?.(false, undefined, errorMsg)
-  }
-}
-
-/**
  * Copy a channel
  */
 export async function handleCopyChannel(
@@ -388,318 +219,5 @@ export async function handleCopyChannel(
     }
   } catch (error) {
     handleServerError(error, i18next.t('Failed to copy channel'))
-  }
-}
-
-// ============================================================================
-// Batch Actions
-// ============================================================================
-
-/**
- * Batch delete channels
- */
-export async function handleBatchDelete(
-  ids: number[],
-  queryClient?: QueryClient,
-  onSuccess?: (deletedCount: number) => void
-): Promise<void> {
-  if (ids.length === 0) {
-    toast.error(i18next.t('No channels selected'))
-    return
-  }
-
-  try {
-    const response = await batchDeleteChannels({ ids })
-    if (response.success) {
-      toast.success(
-        i18next.t('{{count}} channel(s) deleted', {
-          count: response.data || ids.length,
-        })
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.(response.data || ids.length)
-    } else {
-      handleServerError(response, i18next.t(ERROR_MESSAGES.DELETE_FAILED))
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t(ERROR_MESSAGES.DELETE_FAILED))
-  }
-}
-
-/**
- * Batch enable channels
- */
-export async function handleBatchEnable(
-  ids: number[],
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  if (ids.length === 0) {
-    toast.error(i18next.t('No channels selected'))
-    return
-  }
-
-  try {
-    const response = await batchUpdateChannelStatus(ids, CHANNEL_STATUS.ENABLED)
-    const successCount = response.success ? response.data || 0 : 0
-    const failCount = ids.length - successCount
-
-    if (successCount > 0) {
-      toast.success(
-        i18next.t('{{count}} channel(s) enabled', { count: successCount })
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    }
-
-    if (!response.success) {
-      handleServerError(response, i18next.t('Failed to enable channels'))
-    } else if (failCount > 0) {
-      toast.error(
-        i18next.t('{{count}} channel(s) failed to enable', { count: failCount })
-      )
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to enable channels'))
-  }
-}
-
-/**
- * Batch disable channels
- */
-export async function handleBatchDisable(
-  ids: number[],
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  if (ids.length === 0) {
-    toast.error(i18next.t('No channels selected'))
-    return
-  }
-
-  try {
-    const response = await batchUpdateChannelStatus(
-      ids,
-      CHANNEL_STATUS.MANUAL_DISABLED
-    )
-    const successCount = response.success ? response.data || 0 : 0
-    const failCount = ids.length - successCount
-
-    if (successCount > 0) {
-      toast.success(
-        i18next.t('{{count}} channel(s) disabled', { count: successCount })
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    }
-
-    if (!response.success) {
-      handleServerError(response, i18next.t('Failed to disable channels'))
-    } else if (failCount > 0) {
-      toast.error(
-        i18next.t('{{count}} channel(s) failed to disable', {
-          count: failCount,
-        })
-      )
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to disable channels'))
-  }
-}
-
-/**
- * Batch set tag
- */
-export async function handleBatchSetTag(
-  ids: number[],
-  tag: string | null,
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  if (ids.length === 0) {
-    toast.error(i18next.t('No channels selected'))
-    return
-  }
-
-  try {
-    const response = await batchSetChannelTag({ ids, tag })
-    if (response.success) {
-      toast.success(i18next.t(SUCCESS_MESSAGES.TAG_SET))
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    } else {
-      handleServerError(response, i18next.t('Failed to set tag'))
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to set tag'))
-  }
-}
-
-// ============================================================================
-// Tag-Based Actions
-// ============================================================================
-
-/**
- * Enable all channels with a tag
- */
-export async function handleEnableTagChannels(
-  tag: string,
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  try {
-    const response = await enableTagChannels(tag)
-    if (response.success) {
-      toast.success(
-        i18next.t('Enabled all channels with tag: {{tag}}', { tag })
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    } else {
-      handleServerError(response, i18next.t('Failed to enable tag channels'))
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to enable tag channels'))
-  }
-}
-
-/**
- * Disable all channels with a tag
- */
-export async function handleDisableTagChannels(
-  tag: string,
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  try {
-    const response = await disableTagChannels(tag)
-    if (response.success) {
-      toast.success(
-        i18next.t('Disabled all channels with tag: {{tag}}', { tag })
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    } else {
-      handleServerError(response, i18next.t('Failed to disable tag channels'))
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to disable tag channels'))
-  }
-}
-
-// ============================================================================
-// System Actions
-// ============================================================================
-
-/**
- * Delete all disabled channels
- */
-export async function handleDeleteAllDisabled(
-  queryClient?: QueryClient,
-  onSuccess?: (deletedCount: number) => void
-): Promise<void> {
-  try {
-    const response = await deleteDisabledChannels()
-    if (response.success) {
-      toast.success(
-        i18next.t('{{count}} disabled channel(s) deleted', {
-          count: response.data || 0,
-        })
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.(response.data || 0)
-    } else {
-      handleServerError(
-        response,
-        i18next.t('Failed to delete disabled channels')
-      )
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to delete disabled channels'))
-  }
-}
-
-/**
- * Repair channel consistency
- */
-export async function handleFixAbilities(
-  queryClient?: QueryClient,
-  onSuccess?: (result: { success: number; fails: number }) => void
-): Promise<void> {
-  try {
-    const response = await fixChannelAbilities()
-    if (response.success && response.data) {
-      toast.success(
-        i18next.t(
-          'Channel consistency repaired: {{success}} succeeded, {{fails}} failed',
-          {
-            success: response.data.success,
-            fails: response.data.fails,
-          }
-        )
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.(response.data)
-    } else {
-      handleServerError(
-        response,
-        i18next.t('Failed to repair channel consistency')
-      )
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to repair channel consistency'))
-  }
-}
-
-/**
- * Test all enabled channels
- */
-export async function handleTestAllChannels(
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  try {
-    const response = await testAllChannels()
-    if (response.success) {
-      toast.success(
-        i18next.t(
-          'Testing all enabled channels started. Please refresh to see results.'
-        )
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    } else {
-      handleServerError(
-        response,
-        i18next.t('Failed to start testing all channels')
-      )
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to test all channels'))
-  }
-}
-
-/**
- * Update balance for all enabled channels
- */
-export async function handleUpdateAllBalances(
-  queryClient?: QueryClient,
-  onSuccess?: () => void
-): Promise<void> {
-  try {
-    const response = await updateAllChannelsBalance()
-    if (response.success) {
-      toast.success(
-        i18next.t(
-          'Updating all channel balances. This may take a while. Please refresh to see results.'
-        )
-      )
-      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      onSuccess?.()
-    } else {
-      handleServerError(response, i18next.t('Failed to update all balances'))
-    }
-  } catch (error) {
-    handleServerError(error, i18next.t('Failed to update all balances'))
   }
 }

@@ -52,7 +52,7 @@ export function getUserHookSchema(t: TFunction, maxBytes: number) {
   })
 }
 
-export function parseHookTestBody(text: string): unknown {
+function parseHookTestBody(text: string): unknown {
   return JSON.parse(text) as unknown
 }
 

@@ -24,6 +24,10 @@ import (
 	"gorm.io/gorm"
 )
 
+func fixtureTaskDigest(source string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+}
+
 func setupTaskPluginControllerTest(t *testing.T) {
 	t.Helper()
 	originalDB := model.DB
@@ -78,7 +82,7 @@ func TestDeleteThirdPartyPluginReportsAssociatedChannelsAndInFlightTasks(t *test
 	loaded, err := jsplugin.DefaultRegistry.Register(lifecyclePluginSource, jsplugin.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("lifecycle-only") })
-	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: loaded.Meta.Key, APIVersion: 1, Version: "1", Source: lifecyclePluginSource, SourceHash: "hash", Enabled: true}))
+	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: loaded.Meta.Key, APIVersion: 1, Version: "1", Source: lifecyclePluginSource, SourceHash: fixtureTaskDigest(lifecyclePluginSource), Enabled: true}))
 	baseURL := "https://example.com"
 	setting := `{"task_plugin_key":"lifecycle-only"}`
 	channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "linked", Models: "doc", Group: "default", BaseURL: &baseURL, Setting: &setting}
@@ -100,7 +104,7 @@ func TestDisableThirdPartyPluginSupportsCascadeAndForce(t *testing.T) {
 	loaded, err := jsplugin.DefaultRegistry.Register(lifecyclePluginSource, jsplugin.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("lifecycle-only") })
-	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: loaded.Meta.Key, APIVersion: 1, Version: "1", Source: lifecyclePluginSource, SourceHash: "hash", Enabled: true}))
+	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: loaded.Meta.Key, APIVersion: 1, Version: "1", Source: lifecyclePluginSource, SourceHash: fixtureTaskDigest(lifecyclePluginSource), Enabled: true}))
 	baseURL := "https://example.com"
 	setting := `{"task_plugin_key":"lifecycle-only"}`
 	channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "linked", Models: "doc", Group: "default", BaseURL: &baseURL, Setting: &setting}
@@ -271,7 +275,7 @@ func TestDisableFactoryOverrideRowSuppressesBothLayers(t *testing.T) {
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("kling") })
 	plugin := model.TaskPlugin{
 		Key: "kling", APIVersion: loaded.Meta.APIVersion, Version: loaded.Meta.Version,
-		Source: model.LongText(overrideSource), SourceHash: "test-hash", Enabled: true,
+		Source: model.LongText(overrideSource), SourceHash: fixtureTaskDigest(overrideSource), Enabled: true,
 	}
 	require.NoError(t, model.SaveTaskPlugin(&plugin))
 	require.NoError(t, syncTaskPluginsOnce())
@@ -342,10 +346,10 @@ func TestTaskPluginSourceAboveMySQLTextLimitRoundTrips(t *testing.T) {
 	icon := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(strings.Repeat(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`, 2048)))
 	require.Greater(t, len(icon), 65535, "icon fixture must exceed the MySQL TEXT limit")
 
-	plugin := model.TaskPlugin{Key: "alibaba", APIVersion: 1, Version: "roundtrip", Source: model.LongText(source), SourceHash: "hash", Enabled: true}
+	plugin := model.TaskPlugin{Key: "alibaba", APIVersion: 1, Version: "roundtrip", Source: model.LongText(source), SourceHash: fixtureTaskDigest(source), Enabled: true}
 	require.NoError(t, model.SaveTaskPlugin(&plugin))
 	// Re-saving the same version attaches the icon through the update path.
-	withIcon := model.TaskPlugin{Key: "alibaba", APIVersion: 1, Version: "roundtrip", Source: model.LongText(source), SourceHash: "hash", Icon: model.LongText(icon), Enabled: true}
+	withIcon := model.TaskPlugin{Key: "alibaba", APIVersion: 1, Version: "roundtrip", Source: model.LongText(source), SourceHash: fixtureTaskDigest(source), Icon: model.LongText(icon), Enabled: true}
 	require.NoError(t, model.SaveTaskPlugin(&withIcon))
 
 	stored, err := model.GetTaskPluginVersion("alibaba", "roundtrip")
@@ -359,7 +363,7 @@ func TestTaskPluginSourceAboveMySQLTextLimitRoundTrips(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, snapshot.Plugins, 1)
 	assert.Equal(t, stored.Id, snapshot.Plugins[0].Id)
-	assert.Equal(t, "hash", snapshot.Plugins[0].SourceHash)
+	assert.Equal(t, fixtureTaskDigest(source), snapshot.Plugins[0].SourceHash)
 	assert.Empty(t, snapshot.Plugins[0].Source)
 	assert.Empty(t, snapshot.Plugins[0].Icon)
 	loaded, err := model.GetTaskPluginSource(snapshot.Plugins[0].Id)
@@ -513,7 +517,7 @@ func TestDeleteActiveOverrideFallsBackToFactoryAndDeletesRecord(t *testing.T) {
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("kling") })
 	plugin := model.TaskPlugin{
 		Key: "kling", APIVersion: loaded.Meta.APIVersion, Version: loaded.Meta.Version,
-		Source: model.LongText(overrideSource), SourceHash: "test-hash", Enabled: true,
+		Source: model.LongText(overrideSource), SourceHash: fixtureTaskDigest(overrideSource), Enabled: true,
 	}
 	require.NoError(t, model.SaveTaskPlugin(&plugin))
 	recorder := httptest.NewRecorder()
@@ -539,15 +543,15 @@ func TestDeleteActiveTaskPluginPromotesEnabledVersionInRuntime(t *testing.T) {
 	v1Source := taskPluginControllerTestSource(key, "1.0.0")
 	v2Source := taskPluginControllerTestSource(key, "2.0.0")
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: key, APIVersion: 1, Version: "1.0.0", Source: model.LongText(v1Source), SourceHash: "hash-v1", Enabled: true,
+		Key: key, APIVersion: 1, Version: "1.0.0", Source: model.LongText(v1Source), SourceHash: fixtureTaskDigest(v1Source), Enabled: true,
 	}))
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: key, APIVersion: 1, Version: "2.0.0", Source: model.LongText(v2Source), SourceHash: "hash-v2", Enabled: true,
+		Key: key, APIVersion: 1, Version: "2.0.0", Source: model.LongText(v2Source), SourceHash: fixtureTaskDigest(v2Source), Enabled: true,
 	}))
 	_, err := jsplugin.DefaultRegistry.Register(v1Source, jsplugin.Options{Key: key, Version: "1.0.0"})
 	require.NoError(t, err)
 	taskPluginSyncState.Lock()
-	taskPluginSyncState.hashes[key] = "hash-v1"
+	taskPluginSyncState.hashes[key] = fixtureTaskDigest(v1Source)
 	taskPluginSyncState.errors[key] = "stale compile error"
 	taskPluginSyncState.Unlock()
 
@@ -568,7 +572,7 @@ func TestDeleteActiveTaskPluginPromotesEnabledVersionInRuntime(t *testing.T) {
 	syncedHash := taskPluginSyncState.hashes[key]
 	_, hasSyncError := taskPluginSyncState.errors[key]
 	taskPluginSyncState.Unlock()
-	assert.Equal(t, "hash-v2", syncedHash)
+	assert.Equal(t, fixtureTaskDigest(v2Source), syncedHash)
 	assert.False(t, hasSyncError)
 }
 
@@ -608,15 +612,15 @@ func TestActivateTaskPluginRefreshesRuntimeSyncState(t *testing.T) {
 	v1Source := taskPluginControllerTestSource(key, "1.0.0")
 	v2Source := taskPluginControllerTestSource(key, "2.0.0")
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: key, APIVersion: 1, Version: "1.0.0", Source: model.LongText(v1Source), SourceHash: "hash-v1", Enabled: true,
+		Key: key, APIVersion: 1, Version: "1.0.0", Source: model.LongText(v1Source), SourceHash: fixtureTaskDigest(v1Source), Enabled: true,
 	}))
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: key, APIVersion: 1, Version: "2.0.0", Source: model.LongText(v2Source), SourceHash: "hash-v2", Enabled: true,
+		Key: key, APIVersion: 1, Version: "2.0.0", Source: model.LongText(v2Source), SourceHash: fixtureTaskDigest(v2Source), Enabled: true,
 	}))
 	_, err := jsplugin.DefaultRegistry.Register(v1Source, jsplugin.Options{Key: key, Version: "1.0.0"})
 	require.NoError(t, err)
 	taskPluginSyncState.Lock()
-	taskPluginSyncState.hashes[key] = "hash-v1"
+	taskPluginSyncState.hashes[key] = fixtureTaskDigest(v1Source)
 	taskPluginSyncState.errors[key] = "stale compile error"
 	taskPluginSyncState.Unlock()
 
@@ -635,7 +639,7 @@ func TestActivateTaskPluginRefreshesRuntimeSyncState(t *testing.T) {
 	syncedHash := taskPluginSyncState.hashes[key]
 	_, hasSyncError := taskPluginSyncState.errors[key]
 	taskPluginSyncState.Unlock()
-	assert.Equal(t, "hash-v2", syncedHash)
+	assert.Equal(t, fixtureTaskDigest(v2Source), syncedHash)
 	assert.False(t, hasSyncError)
 }
 
@@ -648,10 +652,10 @@ func TestSyncTaskPluginsPublishesOneGenerationForWholeBatch(t *testing.T) {
 	firstSource := taskPluginControllerTestSource(firstKey, "1.0.0")
 	secondSource := taskPluginControllerTestSource(secondKey, "1.0.0")
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: firstKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(firstSource), SourceHash: "first-hash", Enabled: true,
+		Key: firstKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(firstSource), SourceHash: fixtureTaskDigest(firstSource), Enabled: true,
 	}))
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: secondKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(secondSource), SourceHash: "second-hash", Enabled: true,
+		Key: secondKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(secondSource), SourceHash: fixtureTaskDigest(secondSource), Enabled: true,
 	}))
 	before := jsplugin.DefaultRegistry.Generation().Number
 
@@ -684,7 +688,7 @@ func TestTaskPluginRuntimeExposesDatabaseRevisionAheadOfLocalGeneration(t *testi
 	v1Source := taskPluginControllerTestSource(key, "1.0.0")
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
 		Key: key, APIVersion: 1, Version: "1.0.0",
-		Source: model.LongText(v1Source), SourceHash: "runtime-v1", Enabled: true,
+		Source: model.LongText(v1Source), SourceHash: fixtureTaskDigest(v1Source), Enabled: true,
 	}))
 	require.NoError(t, syncTaskPluginsOnce())
 	localGeneration := jsplugin.DefaultRegistry.Generation().Number
@@ -695,7 +699,7 @@ func TestTaskPluginRuntimeExposesDatabaseRevisionAheadOfLocalGeneration(t *testi
 	v2Source := taskPluginControllerTestSource(key, "2.0.0")
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
 		Key: key, APIVersion: 1, Version: "2.0.0",
-		Source: model.LongText(v2Source), SourceHash: "runtime-v2", Enabled: true,
+		Source: model.LongText(v2Source), SourceHash: fixtureTaskDigest(v2Source), Enabled: true,
 	}))
 	require.NoError(t, model.ActivateTaskPlugin(key, "2.0.0"))
 
@@ -736,7 +740,7 @@ func TestTaskPluginRuntimeReportsPluginLevelCompileErrors(t *testing.T) {
 	})
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
 		Key: key, APIVersion: 1, Version: "1.0.0",
-		Source: "export const meta = {", SourceHash: "broken-source", Enabled: true,
+		Source: "export const meta = {", SourceHash: fixtureTaskDigest("export const meta = {"), Enabled: true,
 	}))
 	require.NoError(t, syncTaskPluginsOnce())
 
@@ -775,7 +779,7 @@ func TestTaskPluginRuntimeSurvivesDatabaseSyncFailure(t *testing.T) {
 	source := taskPluginControllerTestSource(key, "1.0.0")
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
 		Key: key, APIVersion: 1, Version: "1.0.0",
-		Source: model.LongText(source), SourceHash: "runtime-database-v1", Enabled: true,
+		Source: model.LongText(source), SourceHash: fixtureTaskDigest(source), Enabled: true,
 	}))
 	require.NoError(t, syncTaskPluginsOnce())
 	generation := jsplugin.DefaultRegistry.Generation().Number
@@ -817,17 +821,17 @@ func TestSyncTaskPluginsCachesRejectedDesiredSourceWithoutLosingIncumbent(t *tes
 	v2Source := taskPluginControllerChannelSource(pluginKey, "2.0.0", 9002)
 	ownerSource := taskPluginControllerChannelSource(ownerKey, "1.0.0", 9002)
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: pluginKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(v1Source), SourceHash: "retained-v1", Enabled: true,
+		Key: pluginKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(v1Source), SourceHash: fixtureTaskDigest(v1Source), Enabled: true,
 	}))
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: ownerKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(ownerSource), SourceHash: "owner-v1", Enabled: true,
+		Key: ownerKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(ownerSource), SourceHash: fixtureTaskDigest(ownerSource), Enabled: true,
 	}))
 	require.NoError(t, syncTaskPluginsOnce())
 
 	incumbent, ok := jsplugin.DefaultRegistry.Get(pluginKey)
 	require.True(t, ok)
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
-		Key: pluginKey, APIVersion: 1, Version: "2.0.0", Source: model.LongText(v2Source), SourceHash: "retained-v2", Enabled: true,
+		Key: pluginKey, APIVersion: 1, Version: "2.0.0", Source: model.LongText(v2Source), SourceHash: fixtureTaskDigest(v2Source), Enabled: true,
 	}))
 	require.NoError(t, model.ActivateTaskPlugin(pluginKey, "2.0.0"))
 
@@ -842,14 +846,14 @@ func TestSyncTaskPluginsCachesRejectedDesiredSourceWithoutLosingIncumbent(t *tes
 		assert.Same(t, incumbent, jsplugin.DefaultRegistry.ActiveOverridePlugins()[pluginKey])
 		assert.Contains(t, jsplugin.DefaultRegistry.RoutingErrors()[pluginKey], "channelType 9002 conflicts")
 		taskPluginSyncState.Lock()
-		assert.Equal(t, "retained-v2", taskPluginSyncState.hashes[pluginKey])
+		assert.Equal(t, fixtureTaskDigest(v2Source), taskPluginSyncState.hashes[pluginKey])
 		taskPluginSyncState.Unlock()
 		assert.Same(t, rejectedGeneration, jsplugin.DefaultRegistry.Generation())
 	}
 
 	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
 		Key: ownerKey, APIVersion: 1, Version: "2.0.0",
-		Source: model.LongText(taskPluginControllerChannelSource(ownerKey, "2.0.0", 9003)), SourceHash: "owner-v2", Enabled: true,
+		Source: model.LongText(taskPluginControllerChannelSource(ownerKey, "2.0.0", 9003)), SourceHash: fixtureTaskDigest(taskPluginControllerChannelSource(ownerKey, "2.0.0", 9003)), Enabled: true,
 	}))
 	require.NoError(t, model.ActivateTaskPlugin(ownerKey, "2.0.0"))
 	require.NoError(t, syncTaskPluginsOnce())
@@ -884,7 +888,7 @@ func runTaskPluginDryRun(t *testing.T, body string) *httptest.ResponseRecorder {
 
 func TestDryRunTaskPluginExecutesHookAndRendererMember(t *testing.T) {
 	setupTaskPluginControllerTest(t)
-	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: "dryrun-probe", APIVersion: 1, Version: "1.0.0", Source: dryRunPluginSource, SourceHash: "hash", Enabled: true}))
+	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: "dryrun-probe", APIVersion: 1, Version: "1.0.0", Source: dryRunPluginSource, SourceHash: fixtureTaskDigest(dryRunPluginSource), Enabled: true}))
 
 	hookRecorder := runTaskPluginDryRun(t, `{"hook":"buildSubmitRequest","args":[{"model":"doc-1"}]}`)
 	assert.Contains(t, hookRecorder.Body.String(), `"success":true`)
@@ -897,7 +901,7 @@ func TestDryRunTaskPluginExecutesHookAndRendererMember(t *testing.T) {
 
 func TestDryRunTaskPluginReportsUnknownHook(t *testing.T) {
 	setupTaskPluginControllerTest(t)
-	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: "dryrun-probe", APIVersion: 1, Version: "1.0.0", Source: dryRunPluginSource, SourceHash: "hash", Enabled: true}))
+	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: "dryrun-probe", APIVersion: 1, Version: "1.0.0", Source: dryRunPluginSource, SourceHash: fixtureTaskDigest(dryRunPluginSource), Enabled: true}))
 
 	recorder := runTaskPluginDryRun(t, `{"hook":"missingHook"}`)
 
@@ -907,7 +911,7 @@ func TestDryRunTaskPluginReportsUnknownHook(t *testing.T) {
 
 func TestDryRunTaskPluginSurfacesBadArgumentErrors(t *testing.T) {
 	setupTaskPluginControllerTest(t)
-	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: "dryrun-probe", APIVersion: 1, Version: "1.0.0", Source: dryRunPluginSource, SourceHash: "hash", Enabled: true}))
+	require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: "dryrun-probe", APIVersion: 1, Version: "1.0.0", Source: dryRunPluginSource, SourceHash: fixtureTaskDigest(dryRunPluginSource), Enabled: true}))
 
 	malformedRecorder := runTaskPluginDryRun(t, `{"hook":"buildSubmitRequest","args":[{`)
 	assert.Contains(t, malformedRecorder.Body.String(), `"success":false`)
@@ -1260,7 +1264,7 @@ func TestTaskPluginDisplayOrderAndMetadata(t *testing.T) {
 		_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 		require.NoError(t, err)
 		cleanupTaskPluginControllerRuntime(t, key)
-		require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: key, Version: "1.0.0", APIVersion: 1, Source: model.LongText(source), Enabled: true}))
+		require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: key, Version: "1.0.0", APIVersion: 1, Source: model.LongText(source), SourceHash: fixtureTaskDigest(source), Enabled: true}))
 	}
 	for _, endpoint := range []string{"list", "options"} {
 		t.Run(endpoint, func(t *testing.T) {

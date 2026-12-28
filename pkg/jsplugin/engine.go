@@ -2,23 +2,18 @@ package jsplugin
 
 import (
 	"context"
-	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"math/big"
-	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
-	"github.com/Calcium-Ion/moejs"
 	"github.com/186526/new-api/common"
-	"github.com/186526/new-api/logger"
+	"github.com/MoeForge/moejs"
 )
 
 const (
@@ -92,28 +87,38 @@ func newHookError(hook, rawMessage string, wrapped error) *HookError {
 var forbiddenSyntax = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_$])(async|await|import)([^A-Za-z0-9_$]|$)`)
 
 type Options struct {
-	Key         string
-	Version     string
-	Timeout     time.Duration
-	Concurrency int
-	Now         func() time.Time
-	Log         func(string)
+	Key          string
+	Version      string
+	Timeout      time.Duration
+	Concurrency  int
+	MaxParked    int
+	IdlePoolSize int
+	Now          func() time.Time
+	Log          func(string)
 }
 
 type Engine struct {
-	key       string
-	version   string
-	timeout   time.Duration
-	now       func() time.Time
-	log       func(string)
-	module    *moejs.Module
-	pool      chan *runtimeInstance
-	semaphore chan struct{}
-	// parked bounds the runtimes that lent their slot to other calls while
-	// utils.fetch waits on the network; its capacity is the concurrency.
-	parked  chan struct{}
-	hooksMu sync.RWMutex
-	hooks   map[hookKey]moejs.Hook
+	key     string
+	version string
+	timeout time.Duration
+	now     func() time.Time
+	log     func(string)
+	module  *moejs.Module
+	// Fixed per-engine overrides from Options; 0 follows Host defaults.
+	concurrency int
+	maxParked   int
+	idlePool    int
+	// slotMu guards active JS execution slots, off-slot parked calls (while
+	// utils.fetch or utils.mediaText waits), and FIFO admission waiters.
+	slotMu   sync.Mutex
+	active   int
+	parked   int
+	waiters  []chan struct{}
+	poolMu   sync.Mutex
+	idle     []*runtimeInstance
+	rejected atomic.Uint64
+	hooksMu  sync.RWMutex
+	hooks    map[hookKey]moejs.Hook
 	// exports holds the exports that were not undefined once the module
 	// loaded; it is written only by Compile.
 	exports map[string]struct{}
@@ -132,8 +137,9 @@ type hookKey struct {
 const maxCachedHooks = 256
 
 type runtimeInstance struct {
-	runtime    *moejs.Runtime
-	logContext *runtimeLogContext
+	runtime     *moejs.Runtime
+	logContext  *runtimeLogContext
+	memoryLimit int64
 	// call is the hook call running on the runtime, nil between calls.
 	call *runtimeCall
 }
@@ -164,27 +170,23 @@ func Compile(source string, options Options) (*Engine, error) {
 	if timeout <= 0 {
 		timeout = DefaultCallTimeout
 	}
-	concurrency := options.Concurrency
-	if concurrency <= 0 {
-		concurrency = DefaultConcurrency
-	}
 	now := options.Now
 	if now == nil {
 		now = time.Now
 	}
 
 	engine := &Engine{
-		key:       options.Key,
-		version:   options.Version,
-		timeout:   timeout,
-		now:       now,
-		log:       options.Log,
-		module:    module,
-		semaphore: make(chan struct{}, concurrency),
-		parked:    make(chan struct{}, concurrency),
-		pool:      make(chan *runtimeInstance, concurrency),
-		hooks:     make(map[hookKey]moejs.Hook),
-		exports:   make(map[string]struct{}),
+		key:         options.Key,
+		version:     options.Version,
+		timeout:     timeout,
+		now:         now,
+		log:         options.Log,
+		module:      module,
+		concurrency: max(options.Concurrency, 0),
+		maxParked:   max(options.MaxParked, 0),
+		idlePool:    max(options.IdlePoolSize, 0),
+		hooks:       make(map[hookKey]moejs.Hook),
+		exports:     make(map[string]struct{}),
 	}
 	instance, err := engine.newRuntime(context.Background())
 	if err != nil {
@@ -203,12 +205,10 @@ func Compile(source string, options Options) (*Engine, error) {
 // Export returns one module export without exposing engine values outside the
 // engine boundary. It is used for declarative exports such as meta.
 func (e *Engine) Export(ctx context.Context, exportName string) (any, error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return nil, err
 	}
+	defer e.releaseCallSlot()
 
 	instance, err := e.getRuntime(ctx)
 	if err != nil {
@@ -256,12 +256,10 @@ func (e *Engine) HasExport(exportName string) bool {
 // HasCallablePath reports whether an exported value, or a nested member below
 // it, exists and is callable.
 func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members ...string) (bool, error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return false, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return false, err
 	}
+	defer e.releaseCallSlot()
 	hook, err := e.hook(exportName, members)
 	if err != nil {
 		return false, nil
@@ -545,31 +543,6 @@ func (e *Engine) hook(exportName string, members []string) (moejs.Hook, error) {
 	return hook, nil
 }
 
-func (e *Engine) acquireCallSlot(ctx context.Context, admissionTimeout time.Duration) error {
-	if admissionTimeout <= 0 {
-		select {
-		case e.semaphore <- struct{}{}:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-
-	timer := time.NewTimer(admissionTimeout)
-	defer timer.Stop()
-	select {
-	case e.semaphore <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return fmt.Errorf("%w: plugin %s@%s", ErrCallAdmissionTimeout, e.key, e.version)
-	}
-}
-
 // interruptCause is what stopped a runtime: the context cause
 // watchRuntimeContext interrupted it with, so errors.Is sees a caller's
 // cancellation through the host error.
@@ -590,309 +563,4 @@ func thrownAt(runtime *moejs.Runtime, exception *moejs.Exception) string {
 	}
 	frame, _, _ := strings.Cut(frames, "\n")
 	return " at " + frame
-}
-
-// maxPluginValueDepth bounds the argument walk; deeper values, which no
-// host-built argument reaches, are passed on as they are.
-const maxPluginValueDepth = 512
-
-// pluginValueContainers are the container types moejs converts; named types
-// with one of these underlying types are only retyped.
-var pluginValueContainers = []reflect.Type{
-	reflect.TypeFor[map[string]any](),
-	reflect.TypeFor[map[string]string](),
-	reflect.TypeFor[map[string][]string](),
-	reflect.TypeFor[[]any](),
-	reflect.TypeFor[[]string](),
-	reflect.TypeFor[[]map[string]any](),
-}
-
-// pluginValue returns a hook argument in the shapes moejs converts: nil,
-// booleans, numbers, strings, JSON-shaped maps and slices and engine values.
-// A RawJSON inside the argument becomes rt's parse of it (RawJSON); other Go
-// values (structs, pointers, maps and slices of other element types) take
-// their JSON form through the configured codec, and named scalars and
-// containers become their underlying type. changed is false when v has
-// supported shapes throughout, the usual case, so an argument is passed on
-// without a copy.
-func pluginValue(rt *moejs.Runtime, v any, depth int) (converted any, changed bool) {
-	if depth > maxPluginValueDepth {
-		return v, false
-	}
-	switch typed := v.(type) {
-	case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64,
-		float32, float64, json.Number, *big.Int, []byte, []string, map[string]string, map[string][]string,
-		moejs.Value, moejs.NativeFunc:
-		return v, false
-	case RawJSON:
-		if parsed, err := rt.ParseJSONString(unsafe.String(unsafe.SliceData(typed), len(typed))); err == nil {
-			return parsed, true
-		}
-		// JSON.parse stops at a lower nesting depth than the host codec.
-		var decoded any
-		if err := common.Unmarshal(typed, &decoded); err != nil {
-			return v, false
-		}
-		return decoded, true
-	case map[string]any:
-		var copied map[string]any
-		for key, item := range typed {
-			if item, changed = pluginValue(rt, item, depth+1); changed {
-				if copied == nil {
-					copied = maps.Clone(typed)
-				}
-				copied[key] = item
-			}
-		}
-		if copied == nil {
-			return v, false
-		}
-		return copied, true
-	case []any:
-		var copied []any
-		for index, item := range typed {
-			if item, changed = pluginValue(rt, item, depth+1); changed {
-				if copied == nil {
-					copied = slices.Clone(typed)
-				}
-				copied[index] = item
-			}
-		}
-		if copied == nil {
-			return v, false
-		}
-		return copied, true
-	case []map[string]any:
-		var copied []map[string]any
-		for index, item := range typed {
-			if next, changed := pluginValue(rt, item, depth+1); changed {
-				if copied == nil {
-					copied = slices.Clone(typed)
-				}
-				copied[index] = next.(map[string]any)
-			}
-		}
-		if copied == nil {
-			return v, false
-		}
-		return copied, true
-	}
-	_, marshaler := v.(json.Marshaler)
-	_, textMarshaler := v.(encoding.TextMarshaler)
-	if !marshaler && !textMarshaler {
-		value := reflect.ValueOf(v)
-		switch value.Kind() {
-		case reflect.Bool:
-			return value.Bool(), true
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			return value.Int(), true
-		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-			return value.Uint(), true
-		case reflect.Float32, reflect.Float64:
-			return value.Float(), true
-		case reflect.String:
-			return value.String(), true
-		case reflect.Map, reflect.Slice:
-			for _, container := range pluginValueContainers {
-				if value.Type().ConvertibleTo(container) {
-					converted, _ = pluginValue(rt, value.Convert(container).Interface(), depth)
-					return converted, true
-				}
-			}
-		}
-	}
-	data, err := common.Marshal(v)
-	if err != nil {
-		return v, false
-	}
-	var decoded any
-	if err = common.Unmarshal(data, &decoded); err != nil {
-		return v, false
-	}
-	return decoded, true
-}
-
-// Idle runtimes are bounded by the execution limit and survive GC. Start with
-// one instance and grow only when concurrent work actually needs more.
-func (e *Engine) putRuntime(instance *runtimeInstance) {
-	select {
-	case e.pool <- instance:
-	default:
-	}
-}
-
-func (e *Engine) getRuntime(ctx context.Context) (*runtimeInstance, error) {
-	select {
-	case instance := <-e.pool:
-		instance.logContext.context = ctx
-		return instance, nil
-	default:
-		return e.newRuntime(ctx)
-	}
-}
-
-// runtimeWatchdog interrupts a runtime with timeoutError once it has run for
-// its timeout, or with the context's cause once ctx ends. utils.fetch pauses
-// it, so the timeout counts JavaScript time only. A timeout callback must
-// finish before its runtime can be reused: merely stopping a timer does not
-// wait for an already-started Interrupt call.
-type runtimeWatchdog struct {
-	runtime      *moejs.Runtime
-	ctx          context.Context
-	timeoutError error
-	remaining    time.Duration
-	started      time.Time
-	watch        context.Context
-	stopWatch    func() bool
-	cancel       context.CancelFunc
-	interrupted  chan struct{}
-	paused       bool
-}
-
-func watchRuntimeContext(runtime *moejs.Runtime, ctx context.Context, timeout time.Duration, timeoutError error) *runtimeWatchdog {
-	watchdog := &runtimeWatchdog{runtime: runtime, ctx: ctx, timeoutError: timeoutError, remaining: timeout}
-	watchdog.start()
-	return watchdog
-}
-
-func (w *runtimeWatchdog) start() {
-	watch, cancel := context.WithTimeoutCause(w.ctx, w.remaining, w.timeoutError)
-	interrupted := make(chan struct{})
-	w.stopWatch = context.AfterFunc(watch, func() {
-		w.runtime.Interrupt(context.Cause(watch))
-		close(interrupted)
-	})
-	w.watch, w.cancel, w.interrupted = watch, cancel, interrupted
-	w.started, w.paused = time.Now(), false
-}
-
-func (w *runtimeWatchdog) stop() {
-	if w.paused {
-		return
-	}
-	if !w.stopWatch() {
-		<-w.interrupted
-	}
-	w.cancel()
-}
-
-// pause stops the clock while a host function waits. It reports false when
-// the watchdog already fired: its interrupt is then ending the call, and the
-// host function must return instead of waiting.
-func (w *runtimeWatchdog) pause() bool {
-	if !w.stopWatch() {
-		<-w.interrupted
-		return false
-	}
-	w.cancel()
-	w.remaining -= time.Since(w.started)
-	w.paused = true
-	return true
-}
-
-// resume restarts the clock with the time left at pause and the same timeout
-// cause. When the time is up or ctx ended meanwhile, it waits for the
-// interrupt that follows, so the host function can return it.
-func (w *runtimeWatchdog) resume() {
-	w.start()
-	if w.watch.Err() != nil {
-		<-w.interrupted
-	}
-}
-
-func (e *Engine) newRuntime(ctx context.Context) (*runtimeInstance, error) {
-	// Code compiled from strings would bypass the upload-time syntax checks,
-	// so eval and the Function constructors throw an EvalError.
-	runtime := moejs.NewRuntime(moejs.Options{DisableDynamicCode: true})
-	logContext := &runtimeLogContext{context: ctx}
-	instance := &runtimeInstance{runtime: runtime, logContext: logContext}
-	logOutput := e.log
-	if logOutput == nil {
-		logOutput = func(message string) {
-			logger.LogDebug(logContext.context, "task_plugin subsystem=runtime event=console message=%q", message)
-		}
-	}
-	if err := injectGlobals(runtime, func() string {
-		return fmt.Sprintf("[plugin:%s@%s]", e.key, e.version)
-	}, e.now, logOutput, func() *runtimeCall { return instance.call }); err != nil {
-		return nil, fmt.Errorf("inject plugin utils: %w", err)
-	}
-	timedOut := errors.New("plugin initialization timed out")
-	watchdog := watchRuntimeContext(runtime, ctx, e.timeout, timedOut)
-	err := runtime.Load(e.module)
-	watchdog.stop()
-	runtime.ClearInterrupt()
-	var interrupted *moejs.InterruptedError
-	if errors.As(err, &interrupted) {
-		return nil, fmt.Errorf("initialize plugin %s@%s: %w", e.key, e.version, interruptCause(interrupted))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("evaluate plugin: %w", err)
-	}
-	return instance, nil
-}
-
-func sourceWithoutCommentsAndStrings(source string) string {
-	var output strings.Builder
-	output.Grow(len(source))
-	quote := byte(0)
-	escaped := false
-	lineComment := false
-	blockComment := false
-	for i := 0; i < len(source); i++ {
-		current := source[i]
-		next := byte(0)
-		if i+1 < len(source) {
-			next = source[i+1]
-		}
-		if lineComment {
-			if current == '\n' {
-				lineComment = false
-				output.WriteByte('\n')
-			} else {
-				output.WriteByte(' ')
-			}
-			continue
-		}
-		if blockComment {
-			if current == '*' && next == '/' {
-				blockComment = false
-				output.WriteString("  ")
-				i++
-			} else {
-				output.WriteByte(' ')
-			}
-			continue
-		}
-		if quote != 0 {
-			output.WriteByte(' ')
-			if escaped {
-				escaped = false
-			} else if current == '\\' {
-				escaped = true
-			} else if current == quote {
-				quote = 0
-			}
-			continue
-		}
-		if current == '/' && next == '/' {
-			lineComment = true
-			output.WriteString("  ")
-			i++
-			continue
-		}
-		if current == '/' && next == '*' {
-			blockComment = true
-			output.WriteString("  ")
-			i++
-			continue
-		}
-		if current == '\'' || current == '"' || current == '`' {
-			quote = current
-			output.WriteByte(' ')
-			continue
-		}
-		output.WriteByte(current)
-	}
-	return output.String()
 }

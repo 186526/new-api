@@ -18,4 +18,3 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export { UserHooksCard } from './components/user-hooks-card'
 export { UserHooksPage } from './components/user-hooks-page'
-export type { UserHookGuardrails } from './types'

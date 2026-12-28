@@ -49,7 +49,7 @@ export interface ChannelTypeConfig {
 /**
  * Configuration for each channel type
  */
-export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
+const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
   [CHANNEL_TYPE_SGLANG]: {
     id: CHANNEL_TYPE_SGLANG,
     name: CHANNEL_TYPES[CHANNEL_TYPE_SGLANG],
@@ -204,45 +204,4 @@ export function getChannelTypeConfig(type: number): ChannelTypeConfig {
       icon: 'openai',
     }
   )
-}
-
-/**
- * Check if channel type requires organization field
- */
-export function requiresOrganization(type: number): boolean {
-  return CHANNEL_TYPE_CONFIGS[type]?.requiresOrganization || false
-}
-
-/**
- * Check if channel type requires region configuration
- */
-export function requiresRegion(type: number): boolean {
-  return CHANNEL_TYPE_CONFIGS[type]?.requiresRegion || false
-}
-
-/**
- * Get hints for channel type
- */
-export function getChannelTypeHints(type: number) {
-  return CHANNEL_TYPE_CONFIGS[type]?.hints || {}
-}
-
-/**
- * Validate API key format for channel type
- */
-export function validateKeyFormat(type: number, key: string): boolean {
-  const config = CHANNEL_TYPE_CONFIGS[type]
-  if (!config?.validation) return true
-
-  const { keyFormat, keyMinLength } = config.validation
-
-  if (keyMinLength && key.length < keyMinLength) {
-    return false
-  }
-
-  if (keyFormat && !keyFormat.test(key)) {
-    return false
-  }
-
-  return true
 }

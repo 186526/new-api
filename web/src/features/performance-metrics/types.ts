@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export type PerformanceSummary = {
+type PerformanceSummary = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
@@ -30,7 +30,7 @@ export type PerformanceSeriesPoint = {
   avg_tps: number
 }
 
-export type PerformanceGroup = {
+type PerformanceGroup = {
   group: string
   avg_ttft_ms: number
   avg_latency_ms: number

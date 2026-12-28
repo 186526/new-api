@@ -20,8 +20,8 @@ import (
 
 func virtualFixture(t *testing.T) func(string, string) *gin.Context {
 	t.Helper()
-	setupTaskPluginRouteDB(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
+	setupChannelRoutingTestDB(t, "sqlite")
+	common.MemoryCacheEnabled = false
 	for index, name := range []string{"small", "large"} {
 		require.NoError(t, model.DB.Create(&model.Ability{Group: "team", ChannelId: index + 1, Model: name, Enabled: true}).Error)
 	}

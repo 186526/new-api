@@ -9,12 +9,12 @@ import (
 	"github.com/186526/new-api/constant"
 )
 
-func buildRoutingGeneration(factory, override map[string]*LoadedPlugin, number uint64) (*RoutingGeneration, error) {
+func buildRoutingGeneration(factory, override map[string]*LoadedPlugin, number uint64, shared bool) (*RoutingGeneration, error) {
 	effective := effectivePlugins(factory, override)
-	return buildRoutingGenerationFromPlugins(effective, number)
+	return buildRoutingGenerationFromPlugins(effective, number, shared)
 }
 
-func buildRoutingGenerationAdmitting(
+func (r *Registry) buildRoutingGenerationAdmitting(
 	factory, override map[string]*LoadedPlugin,
 	number uint64,
 	current *RoutingGeneration,
@@ -28,7 +28,7 @@ func buildRoutingGenerationAdmitting(
 			currentByKey[plugin.Meta.Key] = plugin
 		}
 	}
-	generation, err := buildRoutingGenerationFromPlugins(accepted, number)
+	generation, err := buildRoutingGenerationFromPlugins(accepted, number, r.shared)
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize routing generation: %w", err)
 	}
@@ -58,7 +58,7 @@ func buildRoutingGenerationAdmitting(
 	for _, key := range orderedKeys {
 		candidate := candidates[key]
 		accepted[key] = candidate
-		trial, trialErr := buildRoutingGenerationFromPlugins(accepted, number)
+		trial, trialErr := buildRoutingGenerationFromPlugins(accepted, number, r.shared)
 		if trialErr == nil {
 			generation = trial
 			continue
@@ -76,7 +76,7 @@ func buildRoutingGenerationAdmitting(
 			continue
 		}
 		accepted[key] = incumbent
-		fallback, fallbackErr := buildRoutingGenerationFromPlugins(accepted, number)
+		fallback, fallbackErr := buildRoutingGenerationFromPlugins(accepted, number, r.shared)
 		if fallbackErr == nil {
 			generation = fallback
 			continue
@@ -94,7 +94,7 @@ func effectivePlugins(factory, override map[string]*LoadedPlugin) map[string]*Lo
 	return effective
 }
 
-func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, number uint64) (*RoutingGeneration, error) {
+func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, number uint64, shared bool) (*RoutingGeneration, error) {
 	keys := make([]string, 0, len(effective))
 	for key := range effective {
 		keys = append(keys, key)
@@ -108,8 +108,9 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 		byModel:              make(map[string]*LoadedPlugin),
 		modelPlugins:         make(map[string][]*LoadedPlugin),
 		canonicalModelByFold: make(map[string]string),
-		byChannelType:        make(map[int]*LoadedPlugin),
-		routeIndex:           make(map[string]RouteBinding),
+		byChannelType:        make(map[int][]*LoadedPlugin),
+		shared:               shared,
+		routeIndex:           make(map[string][]RouteBinding),
 		protocolIndex:        make(map[string][]ProtocolBinding),
 		plugins:              make([]*LoadedPlugin, 0, len(effective)),
 	}
@@ -140,24 +141,14 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 			if channelType == 0 || channelType == constant.ChannelTypeTaskPlugin {
 				continue
 			}
-			if other, exists := generation.byChannelType[channelType]; exists {
-				return nil, fmt.Errorf("plugin %s channelType %d conflicts with plugin %s", plugin.Meta.Key, channelType, other.Meta.Key)
+			if other, exists := generation.byChannelType[channelType]; exists && !shared {
+				return nil, fmt.Errorf("plugin %s channelType %d conflicts with plugin %s", plugin.Meta.Key, channelType, other[0].Meta.Key)
 			}
-			generation.byChannelType[channelType] = plugin
+			generation.byChannelType[channelType] = append(generation.byChannelType[channelType], plugin)
 		}
 
-		for _, route := range plugin.Meta.Routes {
-			shape, err := routePathShape(route.Path)
-			if err != nil {
-				return nil, err
-			}
-			indexKey := route.Method + " " + shape
-			if other, exists := generation.routeIndex[indexKey]; exists {
-				return nil, fmt.Errorf("plugin %s route %s %s conflicts with plugin %s route %s", plugin.Meta.Key, route.Method, route.Path, other.Plugin.Meta.Key, other.Route.Path)
-			}
-			binding := RouteBinding{Plugin: plugin, Route: route}
-			generation.routeIndex[indexKey] = binding
-			generation.routes = append(generation.routes, binding)
+		if err := generation.indexRoutes(plugin); err != nil {
+			return nil, err
 		}
 
 		for _, claim := range plugin.Meta.Protocols {
@@ -206,6 +197,6 @@ func PreflightRoutingConflict(current *RoutingGeneration, candidate *LoadedPlugi
 		number = current.Number
 	}
 	effective[candidate.Meta.Key] = candidate
-	_, err := buildRoutingGenerationFromPlugins(effective, number)
+	_, err := buildRoutingGenerationFromPlugins(effective, number, current == nil || current.shared)
 	return err
 }

@@ -11,7 +11,9 @@ import (
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relay/requestplugin"
 	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
@@ -43,6 +45,9 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if err := helper.ModelMappedHelper(c, info, request); err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if refusal := requestplugin.Request(c, info); refusal != nil {
+		return nil, nil, nil, refusal
+	}
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
 		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 	}
@@ -65,6 +70,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if !common.EndpointSupportFor(info.GetChannelType()).Responses {
 		return nil, nil, nil, rejectUnsupportedInbound(info, "/v1/responses")
 	}
+	relayconvert.StripNativeReasoningCarriers(request)
 	// A channel whose adaptor serves the chat or Messages protocol natively
 	// gets the request converted into that format here; bridgeRequest records
 	// the decision on the relay info, and responsesHandler installs the writer
@@ -101,6 +107,10 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	jsonData, err := stripDisabledResponsesFields(convertedRequest, info)
 	if err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	jsonData, refusal := requestplugin.Outbound(c, info, jsonData)
+	if refusal != nil {
+		return nil, nil, nil, refusal
 	}
 	if len(info.ParamOverride) > 0 {
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)

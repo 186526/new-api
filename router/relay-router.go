@@ -333,8 +333,8 @@ func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 }
 
 // SetPlaygroundRouter serves the console playground. It authenticates with the
-// dashboard session rather than an API token, so the admin instance owns it
-// even though it relays upstream calls. The group the request relays under is
+// dashboard session rather than an API token on relay instances.
+// The group the request relays under is
 // resolved here, once, for every path; the System One sub-group answers in its
 // own document family, so its errors are shaped before authentication can refuse
 // the request.
@@ -345,6 +345,9 @@ func SetPlaygroundRouter(router *gin.Engine) {
 	playgroundRouter.Use(middleware.SystemOneErrorShape())
 	playgroundRouter.Use(middleware.UserAuth())
 	playgroundRouter.POST("/hookjs/test", controller.TestUserHookJs)
+	fingerprints := playgroundRouter.Group("/dubias", middleware.PlaygroundGroupMiddleware())
+	fingerprints.POST("/challenges", middleware.UserCriticalRateLimit("dubias-challenges"), controller.PlaygroundDubiasChallenges)
+	fingerprints.POST("/analyze", middleware.UserCriticalRateLimit("dubias-analyze"), controller.PlaygroundDubiasAnalyze)
 	{
 		relay := playgroundRouter.Group("")
 		relay.Use(middleware.PlaygroundGroupMiddleware(), middleware.GatewayHook(), middleware.Distribute())

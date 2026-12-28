@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Calcium-Ion/moejs"
+	"github.com/MoeForge/moejs"
 )
 
 // Fetcher sends one utils.fetch request for the hook call whose context
@@ -59,7 +59,7 @@ type runtimeCall struct {
 	fetcher  Fetcher
 	watchdog *runtimeWatchdog
 	// holdsSlot and parked are what the call holds of the engine's
-	// semaphore and parked tokens; release returns exactly that.
+	// execution slots and parked tokens; release returns exactly that.
 	holdsSlot bool
 	parked    bool
 	fetches   int
@@ -68,11 +68,11 @@ type runtimeCall struct {
 
 func (c *runtimeCall) release() {
 	if c.holdsSlot {
-		<-c.engine.semaphore
+		c.engine.releaseCallSlot()
 		c.holdsSlot = false
 	}
 	if c.parked {
-		<-c.engine.parked
+		c.engine.unpark()
 		c.parked = false
 	}
 }
@@ -262,31 +262,18 @@ func fetchRequest(r *moejs.Realm, argument moejs.Value) (request FetchRequest, h
 // the network. Parked runtimes are bounded by the engine's parked tokens;
 // without one the call keeps its slot and waits holding it.
 func (c *runtimeCall) yieldSlot() {
-	select {
-	case c.engine.parked <- struct{}{}:
-	default:
-		return
+	if c.engine.tryYieldSlot() {
+		c.parked = true
+		c.holdsSlot = false
 	}
-	c.parked = true
-	<-c.engine.semaphore
-	c.holdsSlot = false
 }
 
-// reclaimSlot takes an execution slot back for the call's JavaScript, waiting
-// no longer than the caller and fetchTimeout allow.
 func (c *runtimeCall) reclaimSlot() bool {
 	if c.holdsSlot {
 		return true
 	}
-	timer := time.NewTimer(fetchTimeout)
-	defer timer.Stop()
-	select {
-	case c.engine.semaphore <- struct{}{}:
-		c.holdsSlot = true
-	case <-c.ctx.Done():
-	case <-timer.C:
-	}
-	<-c.engine.parked
+	c.holdsSlot = c.engine.acquireCallSlot(c.ctx, fetchTimeout) == nil
+	c.engine.unpark()
 	c.parked = false
 	return c.holdsSlot
 }

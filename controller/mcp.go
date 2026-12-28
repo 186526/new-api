@@ -55,7 +55,7 @@ func readMCPRequest(c *gin.Context) (mcp.Request, *mcp.Error, int) {
 	if common.IsRequestBodyTooLargeError(err) {
 		return mcp.Request{}, &mcp.Error{Code: mcp.InvalidRequest, Message: "Request body too large"}, http.StatusRequestEntityTooLarge
 	}
-	return mcp.Request{}, &mcp.Error{Code: mcp.ParseError, Message: "Cannot read request body"}, http.StatusBadRequest
+	return mcp.Request{}, &mcp.Error{Code: mcp.InternalError, Message: "Cannot read request body"}, http.StatusInternalServerError
 }
 
 func (handler MCPHandler) dispatch(c *gin.Context, request mcp.Request, version string) (int, mcp.Response) {
@@ -96,7 +96,8 @@ func initializeMCP(c *gin.Context, request mcp.Request) mcp.Response {
 
 func (handler MCPHandler) callTool(c *gin.Context, request mcp.Request, version string) (int, mcp.Response) {
 	var call mcp.ToolCall
-	if json.Unmarshal(request.Params, &call) != nil || call.Name == "" {
+	if json.Unmarshal(request.Params, &call) != nil || call.Name == "" ||
+		(len(call.Arguments) != 0 && call.Arguments[0] != '{') {
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool call parameters"})
 	}
 	c.Set(mcp.ProtocolVersionContextKey, version)
@@ -116,9 +117,14 @@ func mcpToolError(request mcp.Request, apiErr *types.NewAPIError) (int, mcp.Resp
 	case http.StatusForbidden, http.StatusUnauthorized:
 		return apiErr.StatusCode, request.Failure(&mcp.Error{Code: mcp.InvalidRequest, Message: apiErr.Error()})
 	case http.StatusBadRequest:
-		if apiErr.GetErrorCode() == types.ErrorCodeInvalidRequest {
+		switch apiErr.GetErrorCode() {
+		case types.ErrorCodeInvalidRequest, types.ErrorCodeBadRequestBody:
 			return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool name or arguments"})
 		}
 	}
-	return apiErr.StatusCode, request.Failure(&mcp.Error{Code: mcp.InternalError, Message: apiErr.Error()})
+	message := apiErr.Error()
+	if apiErr.StatusCode == http.StatusInternalServerError {
+		message = "Internal error"
+	}
+	return apiErr.StatusCode, request.Failure(&mcp.Error{Code: mcp.InternalError, Message: message})
 }

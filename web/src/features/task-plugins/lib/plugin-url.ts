@@ -96,11 +96,19 @@ export class PluginSourceFetchError extends Error {
  */
 export async function fetchPluginSourceText(
   url: string,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: typeof fetch = globalThis.fetch,
+  signal?: AbortSignal
 ): Promise<string> {
   let response: Response
   try {
-    response = await fetchImpl(url, { cache: 'no-cache' })
+    response = await fetchImpl(url, {
+      cache: 'no-cache',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
+        : AbortSignal.timeout(15000),
+    })
   } catch {
     throw new PluginSourceFetchError('unreachable')
   }

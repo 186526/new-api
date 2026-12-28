@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 export GOWORK=off
 root=github.com/186526/new-api
 legacy=github.com/QuantumNous/new-api
-for dir in . relaykit tokenkit; do
+for dir in . relaykit tokenkit pluginkit; do
   (
     cd "$dir"
     expected="$root"
@@ -19,7 +19,7 @@ for dir in . relaykit tokenkit; do
     fi
   )
 done
-for kit in relaykit tokenkit; do
+for kit in relaykit tokenkit pluginkit; do
   actual=$(go list -mod=readonly -m -f '{{.Version}} {{with .Replace}}{{.Path}}{{end}}' "$root/$kit")
   [[ "$actual" == "v0.0.0 ./$kit" ]]
 done
@@ -42,7 +42,7 @@ trap 'rm -rf "$temp"' EXIT
 version=v0.0.0-module-check
 go build -tags no_web_assets,hookjs_wasi -ldflags "-X $root/common.Version=$version" -o "$temp/gateway" .
 metadata=$(go version -m "$temp/gateway")
-for module in "$root" "$root/relaykit" "$root/tokenkit"; do
+for module in "$root" "$root/relaykit" "$root/tokenkit" "$root/pluginkit"; do
   grep -Fq $'\t'"$module"$'\t' <<<"$metadata"
 done
 [[ "$(env -u VERSION "$temp/gateway" --version)" == "$version" ]]

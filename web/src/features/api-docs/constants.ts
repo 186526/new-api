@@ -26,9 +26,10 @@ export type ApiProtocolId =
   | 'systemone'
   | 'moonshot-service'
   | 'deepseek-tools'
+  | 'files-batches'
   | 'mcp'
 
-/** The three groups the eight protocols are read in, in page order. */
+/** The three groups the protocols are read in, in page order. */
 export type ApiProtocolGroupId = 'model' | 'tools' | 'service'
 
 /** `all` shows every group; every other value shows that group alone. */
@@ -41,7 +42,7 @@ export type ApiSampleLanguage = 'curl' | 'python'
  * How an endpoint answers a client that wants tokens as they are produced.
  * `sse` is an event stream the request asks for; `none` answers one body.
  */
-export type ApiEndpointStream = 'sse' | 'none'
+export type ApiEndpointStream = 'sse' | 'none' | 'ws'
 
 /**
  * An endpoint whose credentials differ from its protocol's. Only endpoints the
@@ -51,7 +52,7 @@ export type ApiEndpointAuth = 'model-family'
 
 export type ApiEndpointDoc = {
   id: string
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   /** Path as this gateway serves it; `{model}` is replaced with a model name. */
   path: string
   /**
@@ -115,6 +116,27 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         // One path lists three families, and the request headers pick which.
         authOverride: 'model-family',
       },
+      {
+        id: 'tokenize',
+        method: 'POST',
+        path: '/v1/tokenize',
+        stream: 'none',
+        requestShape: ['model', 'input'],
+      },
+      {
+        id: 'realtime',
+        method: 'GET',
+        path: '/v1/realtime',
+        stream: 'ws',
+        requestShape: ['?model'],
+      },
+      {
+        id: 'realtime-translations',
+        method: 'GET',
+        path: '/v1/realtime/translations',
+        stream: 'ws',
+        requestShape: ['?model'],
+      },
     ],
   },
   {
@@ -139,6 +161,27 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         stream: 'none',
         requestShape: ['model', 'input', 'previous_response_id'],
       },
+      {
+        id: 'responses-ws',
+        method: 'GET',
+        path: '/v1/responses',
+        stream: 'ws',
+        requestShape: ['response.create', 'model', 'input'],
+      },
+      {
+        id: 'retrieve-response',
+        method: 'GET',
+        path: '/v1/responses/{response_id}',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'delete-response',
+        method: 'DELETE',
+        path: '/v1/responses/{response_id}',
+        stream: 'none',
+        requestShape: [],
+      },
     ],
   },
   {
@@ -154,6 +197,13 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         endpointType: 'anthropic',
         stream: 'sse',
         requestShape: ['model', 'max_tokens', 'messages[]', 'stream'],
+      },
+      {
+        id: 'count-tokens',
+        method: 'POST',
+        path: '/v1/messages/count_tokens',
+        stream: 'none',
+        requestShape: ['model', 'messages[]'],
       },
     ],
   },
@@ -249,6 +299,91 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         endpointType: ALPHA_SEARCH_ENDPOINT_TYPE,
         stream: 'none',
         requestShape: ['model', 'commands.search_query[]'],
+      },
+      {
+        id: 'safeguard',
+        method: 'POST',
+        path: '/v1/tools/safeguard',
+        stream: 'none',
+        requestShape: ['tool_uses[]', 'transcript[]'],
+      },
+    ],
+  },
+  {
+    id: 'files-batches',
+    group: 'service',
+    fallbackModel: '',
+    modelEndpointType: '',
+    endpoints: [
+      {
+        id: 'list-files',
+        method: 'GET',
+        path: '/v1/files',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'upload-file',
+        method: 'POST',
+        path: '/v1/files',
+        stream: 'none',
+        requestShape: ['purpose', 'file'],
+      },
+      {
+        id: 'retrieve-file',
+        method: 'GET',
+        path: '/v1/files/{file_id}',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'delete-file',
+        method: 'DELETE',
+        path: '/v1/files/{file_id}',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'download-file',
+        method: 'GET',
+        path: '/v1/files/{file_id}/content',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'list-batches',
+        method: 'GET',
+        path: '/v1/batches',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'create-batch',
+        method: 'POST',
+        path: '/v1/batches',
+        stream: 'none',
+        requestShape: ['input_file_id', 'endpoint', 'completion_window'],
+      },
+      {
+        id: 'retrieve-batch',
+        method: 'GET',
+        path: '/v1/batches/{batch_id}',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'cancel-batch',
+        method: 'POST',
+        path: '/v1/batches/{batch_id}/cancel',
+        stream: 'none',
+        requestShape: [],
+      },
+      {
+        id: 'batch-output',
+        method: 'GET',
+        path: '/v1/batches/{batch_id}/output',
+        stream: 'none',
+        requestShape: [],
       },
     ],
   },
@@ -395,7 +530,7 @@ export type ApiClientRoute = {
 export const CLIENT_ROUTES: ApiClientRoute[] = [
   {
     id: 'openai-sdk',
-    protocols: ['openai-chat'],
+    protocols: ['openai-chat', 'files-batches'],
     approach: 'base-url',
     authHeader: 'Authorization: Bearer',
   },

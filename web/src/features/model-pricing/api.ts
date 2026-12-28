@@ -37,7 +37,6 @@ import type {
   ModelPricingChange,
   ModelPricingConfig,
   ModelPricingConversion,
-  ModelPricingDescription,
   ModelPricingEntry,
   ModelPricingPluginVariant,
   PricingOptions,
@@ -48,7 +47,6 @@ export type {
   ModelPricingChange,
   ModelPricingConfig,
   ModelPricingConversion,
-  ModelPricingDescription,
   ModelPricingEntry,
   ModelPricingPluginVariant,
 }

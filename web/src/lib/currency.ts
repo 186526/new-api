@@ -79,11 +79,13 @@ For commercial licensing, please contact support@quantumnous.com
  * 5. **Effective exchange rate**: When quotaDisplayType is 'USD', use rate of 1 regardless of config
  */
 import {
-  useSystemConfigStore,
-  DEFAULT_CURRENCY_CONFIG,
-  type CurrencyConfig,
-  type CurrencyDisplayType,
-} from '@/stores/system-config-store'
+  getBillingDisplayMeta,
+  getConfig,
+  getDisplayMeta,
+  type DisplayMeta,
+} from './currency-display'
+
+export { parseCurrencyDisplayType } from './currency-display'
 
 export interface CurrencyFormatOptions {
   /** Fraction digits to use when |value| >= 1 */
@@ -112,24 +114,6 @@ type ResolvedCurrencyFormatOptions = Omit<
   locale: Intl.LocalesArgument | undefined
 }
 
-type DisplayMeta =
-  | {
-      kind: 'currency'
-      symbol: string
-      currencyCode: string
-      exchangeRate: number
-    }
-  | {
-      kind: 'custom'
-      symbol: string
-      exchangeRate: number
-    }
-  | {
-      kind: 'tokens'
-      /** Number of tokens per USD */
-      quotaPerUnit: number
-    }
-
 const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   digitsLarge: 2,
   digitsSmall: 4,
@@ -138,94 +122,6 @@ const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   compact: false,
   showSymbol: true,
   locale: undefined,
-}
-
-const DISPLAY_TYPE_VALUES = ['USD', 'CNY', 'TOKENS', 'CUSTOM'] as const
-type DisplayTypeLiteral = (typeof DISPLAY_TYPE_VALUES)[number]
-
-export function isCurrencyDisplayType(
-  value: unknown
-): value is CurrencyDisplayType {
-  return (
-    typeof value === 'string' &&
-    DISPLAY_TYPE_VALUES.includes(value as DisplayTypeLiteral)
-  )
-}
-
-export function parseCurrencyDisplayType(
-  value: unknown,
-  fallback: CurrencyDisplayType = 'USD'
-): CurrencyDisplayType {
-  return isCurrencyDisplayType(value) ? value : fallback
-}
-
-function getConfig(): CurrencyConfig {
-  const { config } = useSystemConfigStore.getState()
-  const currency = config?.currency ?? DEFAULT_CURRENCY_CONFIG
-  return {
-    ...DEFAULT_CURRENCY_CONFIG,
-    ...currency,
-    quotaPerUnit:
-      currency?.quotaPerUnit && currency.quotaPerUnit > 0
-        ? currency.quotaPerUnit
-        : DEFAULT_CURRENCY_CONFIG.quotaPerUnit,
-    usdExchangeRate:
-      currency?.usdExchangeRate && currency.usdExchangeRate > 0
-        ? currency.usdExchangeRate
-        : DEFAULT_CURRENCY_CONFIG.usdExchangeRate,
-    customCurrencyExchangeRate:
-      currency?.customCurrencyExchangeRate &&
-      currency.customCurrencyExchangeRate > 0
-        ? currency.customCurrencyExchangeRate
-        : DEFAULT_CURRENCY_CONFIG.customCurrencyExchangeRate,
-    customCurrencySymbol:
-      currency?.customCurrencySymbol?.trim() ||
-      DEFAULT_CURRENCY_CONFIG.customCurrencySymbol,
-  }
-}
-
-function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
-  switch (config.quotaDisplayType) {
-    case 'CNY':
-      return {
-        kind: 'currency',
-        symbol: '¥',
-        currencyCode: 'CNY',
-        exchangeRate: config.usdExchangeRate,
-      }
-    case 'CUSTOM':
-      return {
-        kind: 'custom',
-        symbol: config.customCurrencySymbol,
-        exchangeRate: config.customCurrencyExchangeRate,
-      }
-    case 'TOKENS':
-      return {
-        kind: 'tokens',
-        quotaPerUnit: config.quotaPerUnit,
-      }
-    case 'USD':
-    default:
-      return {
-        kind: 'currency',
-        symbol: '$',
-        currencyCode: 'USD',
-        exchangeRate: 1,
-      }
-  }
-}
-
-function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
-  const meta = getDisplayMeta(config)
-  if (meta.kind === 'tokens') {
-    return {
-      kind: 'currency',
-      symbol: '$',
-      currencyCode: 'USD',
-      exchangeRate: 1,
-    }
-  }
-  return meta
 }
 
 function mergeOptions(

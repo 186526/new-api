@@ -120,19 +120,25 @@ func redisFixedWindowTake(ctx context.Context, key string, maxRequestNum int, du
 }
 
 func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark string) {
-	allowed, _, ttlSeconds, err := redisFixedWindowTake(
-		c.Request.Context(),
-		redisIPRateLimitKey(mark, c.ClientIP()),
-		maxRequestNum,
-		duration,
-	)
+	redisLimitWindow{maxRequestNum, duration, mark}.check(c, redisIPRateLimitKey(mark, c.ClientIP()))
+}
+
+type redisLimitWindow struct {
+	maxRequests int
+	duration    int64
+	mark        string
+}
+
+func (window redisLimitWindow) check(c *gin.Context, key string) {
+	allowed, _, ttlSeconds, err := redisFixedWindowTake(c.Request.Context(), key, window.maxRequests, window.duration)
 	if err != nil {
 		if requestCanceledByClient(c, err) {
 			c.AbortWithStatus(statusClientClosedRequest)
 			return
 		}
-		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (mark=%s): %v", mark, err))
-		c.Status(http.StatusInternalServerError)
+		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (mark=%s): %v", window.mark, err))
+		c.Header("Retry-After", "1")
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
 		c.Abort()
 		return
 	}
@@ -241,7 +247,7 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 				c.Abort()
 				return
 			}
-			userRedisRateLimiter(c, maxRequestNum, duration, redisUserRateLimitKey(mark, userID))
+			redisLimitWindow{maxRequestNum, duration, mark}.check(c, redisUserRateLimitKey(mark, userID))
 		}
 	}
 	// It's safe to call multi times.
@@ -258,25 +264,6 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 			writeRateLimited(c, duration)
 			return
 		}
-	}
-}
-
-// userRedisRateLimiter is like redisRateLimiter but accepts a pre-built key
-// (to support user-ID-based keys).
-func userRedisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, key string) {
-	allowed, _, ttlSeconds, err := redisFixedWindowTake(c.Request.Context(), key, maxRequestNum, duration)
-	if err != nil {
-		if requestCanceledByClient(c, err) {
-			c.AbortWithStatus(statusClientClosedRequest)
-			return
-		}
-		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (key=%s): %v", key, err))
-		c.Status(http.StatusInternalServerError)
-		c.Abort()
-		return
-	}
-	if !allowed {
-		writeRateLimited(c, ttlSeconds)
 	}
 }
 

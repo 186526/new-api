@@ -1,6 +1,6 @@
 # 网关跨协议能力审计
 
-本文记录当前工作树中 prompt caching、跨协议上下文往返、自适应降级和端点覆盖的实际状态。表中状态按源码当前能完成的行为判定，源码证据给出文件与行号，并注明批准计划中的修复批次。
+本文记录当前网关的缓存、跨协议推理状态、参数学习和端点支持范围。
 
 新增端点及渠道不支持时的响应见 [endpoint-coverage.md](endpoint-coverage.md)。
 
@@ -8,7 +8,7 @@
 - 🟡 表示底层实现已经存在，但仍缺少配置入口、生产调用或完整的端到端路径。
 - ❌ 表示当前工作树没有所述能力或入口。
 
-缓存断点、缓存键、目标字段剥离和渠道粘性的具体规则见 [prompt-caching.md](prompt-caching.md)。本轮修复按批准计划分为第一批至第四批；第一批已有提交 `c1ddaf5d4`，其余批次的文件仍在当前工作树中，文档按功能标注了批准计划中的修复批次。
+缓存断点、缓存键、目标字段剥离和渠道粘性的具体规则见 [prompt-caching.md](prompt-caching.md)。跨协议状态的适用范围见 [round-trip-carry.md](round-trip-carry.md)。
 
 ## Prompt caching 与渠道粘性
 
@@ -39,9 +39,9 @@
 | 转换到 Claude 的 Chat/Responses 请求修复 | ✅ | `relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go:20-30`、`relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:178-192`、`relaykit/relayconvert/internal/to_claude_messages_common.go:12-28` | 第一、三批。两个主要入口在返回前执行工具配对；两个入口都会执行 `context_management` 并删除已经处理的成员。 |
 | carry 信封、AES-GCM 与 32 KiB 上限 | ✅ | `relaykit/relayconvert/internal/carry/carry.go:31-80`、`:109-175` | 第二批。前缀为 `newapi:v2:`，随机 nonce 与密文合计最多 32 KiB。 |
 | carry 最近两轮与工具摘要 | ✅ | `relaykit/relayconvert/internal/carry/carry.go:182-193`、`:354-374` | 第二批。裁剪函数只保留最近两轮；轮次摘要只读取 `tool_use` 的 ID、名称和参数。 |
-| 生产路径创建和解封 carry 信封 | 🟡 | `relaykit/relayconvert/reasoning_carry.go:10-35`、`relaykit/relayconvert/internal/carry/carry.go:109-175` | 第二批。读写载体与密码学原语已有，生产代码尚未构造 `Keyring`，也没有调用 `Seal` 或 `TrimReasoning`。 |
-| 原生上游前剥离网关载体 | 🟡 | `relaykit/relayconvert/request_repairs.go:105-124`、`relay/claude_handler.go:183-199`、`relay/compatible_handler.go:234-242` | 第二、三批。Claude 方言出站边界已剥离 Claude 和 Chat 载体；Chat、Responses、Gemini 的各自原生边界尚无完整的生产调用。 |
-| 与原生 `encrypted_content` 共存 | 🟡 | `relaykit/dto/openai_response.go:438-442`、`:497-511`、`relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:262-297` | 第一批补了 Responses DTO；第二批 sidecar 尚未接管 Responses 到 Claude 的原生状态，当前记录 `continuation_state_unsent`。 |
+| 跨协议推理状态的封装与恢复 | ✅ | `service/reasoning_roundtrip.go`、`relaykit/relayconvert/reasoning_roundtrip.go`、`reasoning_restore.go` | 根据用户和渠道隔离，最多两轮和 32 KiB。超过容量时先尝试仅保留最新一轮。 |
+| 原生上游前剥离网关载体 | ✅ | `relay/compatible_handler.go`、`relay/responses_request.go`、`relay/gemini_handler.go`、`relay/claude_handler.go` | 四类原生请求在对应的协议处理入口剥离网关载体。 |
+| 与原生 `encrypted_content` 共存 | ✅ | `service/response_converter.go`、`relaykit/relayconvert/reasoning_roundtrip.go` | 原生字段优先。跨协议转换保留可验证的推理状态，适用范围见跨协议推理状态说明。 |
 | Chat `reasoning_details` 中的网关载体转入 Claude | ✅ | `relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go:387-404` | 第二批。只转换类型为 `reasoning.encrypted` 且值为 `newapi:v2:` 的载体。 |
 | Chat 原生条目与网关载体区分 | ✅ | `relaykit/relayconvert/internal/carry/carry.go:241-310`、`relaykit/relayconvert/reasoning_carry.go:17-29` | 第二批。删除或替换时保留同数组内其它原生条目。 |
 | Responses reasoning item 跳过空用户轮 | ✅ | `relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:257-297` | 第一批，提交 `c1ddaf5d4`。不能发送的推理项被跳过并记录诊断，不再生成空 user 轮。 |
@@ -66,10 +66,10 @@
 | `/v1/tools/safeguard` | ✅ | `router/relay-router.go:143-148`、`controller/safeguard.go:31-49` | 第三批。与 MCP 工具共用分类器，路由在工具 distributor 之前注册。 |
 | Files 与 Batches 转发 | ✅ | `router/relay-router.go:197-209`、`controller/upstream_proxy.go:25-36`、`:88-124`、`:201-224`、`controller/upstream_batch_settlement.go:45-84`、`main.go:152-160` | 第四批。Files 与 Batches 只转发到 OpenAI 和 Azure；`POST /v1/batches` 会按输入文件预扣并写入批次记录，管理员角色启动的结算循环在输出文件可用后为每个批次写一条消费日志。 |
 | Assistants 固定 410 | ✅ | `router/relay-router.go:211-213`、`controller/upstream_proxy.go:38-48` | 第四批。所有 Assistants 路由返回 HTTP 410 与 `assistants_api_retired`。 |
-| `GET/DELETE /v1/responses/{id}` | 🟡 | `router/relay-router.go`、`controller/upstream_proxy.go`、`controller/plugin_protocol_retrieve.go`、`service/upstreamobject/ref.go`、`relay/channel/openai/relay_responses.go:66` | 第四批。`GET` 由 `RetrieveResponsesObject` 统一处理：带 `file-`、`batch-` 或 `response-` 渠道前缀的 ID 转发到上游，其余 ID 交给任务插件存储；任务插件路由器不再重复注册该路径。`DELETE` 对无前缀 ID 直接返回删除形状，不返回摘要。非流式 `POST /v1/responses` 的答案经 `writeResponsesJSON` 调用 `upstreamobject.RewriteResponses`，把顶层 `id` 改写成 `response-<channelID>-...`，转发时校验渠道为 OpenAI 家族。流式答案的 `response.created` 仍发送上游原 ID。 |
-| Responses 创建路径改写响应 ID | 🟡 | `service/upstreamobject/ref.go:19-25`、`:172-206`、`relay/channel/openai/relay_responses.go:61-72`、`controller/upstream_proxy.go:283` | 第四批。非流式 `POST /v1/responses` 的答案经 `RewriteResponses` 把 `id` 改写为 `response-<channelID>-<上游 id>` 并记录映射，经 `controller.Relay` 与插件协议转发两条路径都已接入；流式 `response.created` 仍携带上游原 ID，`GET /v1/responses/{id}` 对这类前缀缺失的 ID 返回 404。 |
+| `GET/DELETE /v1/responses/{id}` | ✅ | `controller/upstream_proxy.go`、`controller/plugin_protocol_retrieve.go`、`service/upstreamobject/ref.go` | 使用网关记录的响应编号定位上游。关闭存储的请求不保证可供后续查询。 |
+| Responses 创建路径改写响应 ID | ✅ | `relay/channel/openai/relay_responses.go`、`relay/channel/openai/relay_responses_identity.go` | 可存储的 OpenAI、Azure 流在创建、后续引用和终止事件中使用同一响应编号。显式 `store=false` 时保留原流编号。 |
 | Responses ID 的渠道前缀解析 | ✅ | `service/upstreamobject/ref.go:20-25`、`:68-85`、`controller/upstream_proxy.go:53-57`、`relay/channel/openai/relay_responses.go:66` | 第四批。`wrappedPattern` 包含 `response`，`Resolve` 把 `response-<channelID>-...` 解析为渠道与上游路径；非流式创建答案由 `RewriteResponses` 改写并在 `service/upstreamobject` 记录映射。 |
-| 批次结算设置与轮询 | ✅ | `setting/batch_settlement_setting/config.go:11-55`、`service/batchsettle/loop.go:26-114`、`controller/upstream_batch_settlement.go:45-84`、`:148-175`、`main.go:152-160` | 第四批。设置组、Redis 记录、输出解析、定价与单次结算、`RunLoop` 和单批一条消费日志的回调已经存在；`main.go` 在管理员角色调用 `batchsettle.Start`，批次转发路径在 `POST /v1/batches` 成功后调用 `Track`。 |
+| 批次结算设置与轮询 | ✅ | `model/batch_operation.go`、`model/batch_ledger.go`、`service/batchsettle/`、`controller/upstream_batch_settlement.go` | 主库记录预扣与结算步骤，任务领取有期限。结果不确定时保留预留，处理方式见 [运行说明](gateway-operations.md)。 |
 | `/v1/vector_stores` | ❌ | `router/relay-router.go:89-219`、`controller/upstream_proxy.go:1-200` | 第四批。批准计划列出该端点，本轮没有交付路由或处理器；端点文档不收入该路径。 |
 | `/v1/realtime/translations` | ✅ | `router/relay-router.go:79-88`、`controller/relay_translations.go:16-60`、`relay/realtime_translations.go:34-78` | 第四批。公开路由注册到 `RelayTranslations`，准备实时计费并选择渠道，再连接翻译适配器；结束连接时按翻译用量结算。 |
 | Safeguard 分类器核心 | ✅ | `setting/safeguard_setting/config.go:18-68`、`service/safeguard/classify.go:141-187`、`controller/safeguard.go:31-70` | 第三批。`systemone`、`llm`、System One 到 LLM 的失败回退、MCP 工具和 HTTP 手动调用均已存在。 |
@@ -77,7 +77,7 @@
 | 按 token 开启自动分类器 | ✅ | `model/token.go:31-38`、`model/token_cache.go:220-238`、`middleware/auth.go:530`、`:692`、`relay/safeguard_autoinject.go:24-38` | 第三批。认证中间件把 `token_safeguard_classifier` 写进 Gin context，自动入口同时要求全局开关与 token 开关，两者都满足时才判定。 |
 | 自动分类器短超时与限流 | ✅ | `relay/safeguard_autoinject.go:56-75`、`:108-117` | 第三批。默认 5 秒，每分钟每个 token 20 次，零表示不限制。 |
 | Claude 流式自动分类结果 | ✅ | `relay/claude_handler.go:220-232`、`relay/channel/claude/relay-claude.go:202-208`、`relay/safeguard_autoinject.go:337-413` | 第三批。首个 `message_start` 前写一个网关自有事件。 |
-| 非流式自动分类结果 | 🟡 | `relay/safeguard_autoinject.go:311-336`、`relay/claude_handler.go:246-262`、`relay/compatible_handler.go:262-267` | 第三批。`AttachAutoVerdict` 已能写入正文；Claude 流式判定帧改在出站 body 构造前安装，判定不再依赖响应后的回调。非流式回答的 handler 尚未调用 `AttachAutoVerdict`。 |
+| 非流式自动分类结果 | ✅ | `service/http.go`、`relay/safeguard_autoinject.go`、`relay/protocol_bridge_document.go` | 完整 JSON 响应通过 `AttachAutoVerdict` 写入公开判定。错误正文和搜索内部轮次跳过。 |
 
 ## 六个真实复现场景
 
@@ -91,7 +91,7 @@ OpenAI SDK 不发送 `cache_control`，转换后的 Claude 请求过去每次都
 
 ### 3. Codex 在 Responses、Chat 与 Claude 之间往返时丢失加密推理
 
-Codex 返回带 `encrypted_content` 或 `rs_*` 的 reasoning item，下一轮经 Chat 或 Claude 渠道重放。Responses DTO 现在保留 `encrypted_content`，Responses 到 Claude 也不再产生空 user 轮（`relaykit/dto/openai_response.go:438-442`、`relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:257-297`）。生产路径尚未把 Responses 原生值密封进 carry sidecar，转换诊断仍记录 `continuation_state_unsent`，因此该场景只完成部分修复。
+Responses 中的 `encrypted_content` 可以随单候选跨协议回答保留。同一用户在相同渠道继续对话时，网关检查状态与历史工具调用是否一致。多候选、未完成的流和原始透传结果不保证恢复。
 
 ### 4. Claude Code 经 Chat 上游后切回原生 Claude 渠道
 

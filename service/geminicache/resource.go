@@ -93,10 +93,7 @@ func touchKey(ctx context.Context, key string) error {
 		return err
 	}
 	resource.LastUsedAt = time.Now().UTC()
-	if err := writeResource(ctx, key, *resource, recordTTL); err != nil {
-		return err
-	}
-	return common.RDB.Expire(ctx, key, recordTTL).Err()
+	return updateResource(ctx, key, *resource, "touch")
 }
 
 // Config carries the upstream connection and timeout for cache operations.
@@ -130,17 +127,6 @@ func ReadResource(ctx context.Context, key string) (*Resource, error) {
 	return readResource(ctx, key)
 }
 
-func writeResource(ctx context.Context, key string, resource Resource, ttl time.Duration) error {
-	encoded, err := json.Marshal(resource)
-	if err != nil {
-		return fmt.Errorf("encode Gemini cache resource: %w", err)
-	}
-	if err := common.RDB.Set(ctx, key, encoded, ttl).Err(); err != nil {
-		return err
-	}
-	return nil
-}
-
 // StoreRecord is exposed for tests and lifecycle code to persist a decoded record.
 func StoreRecord(key string, resource Resource) error {
 	if common.RDB == nil {
@@ -152,7 +138,7 @@ func StoreRecord(key string, resource Resource) error {
 	if resource.LastUsedAt.IsZero() {
 		resource.LastUsedAt = resource.CreatedAt
 	}
-	return writeResource(context.Background(), key, resource, recordTTL)
+	return updateResource(context.Background(), key, resource, "create")
 }
 
 // RenewLoop runs one distributed maintenance pass. Every record rebuilds its
@@ -210,14 +196,18 @@ func renewRecord(ctx context.Context, key string, config Config, resource *Resou
 		return
 	}
 	resource.ExpireTime = now.Add(cacheTTL(config))
-	_ = writeResource(ctx, key, *resource, recordTTL)
+	if err := updateResource(ctx, key, *resource, "renew"); err != nil {
+		common.SysError(common.LogText("Gemini cache renewal failed: %v", err))
+	}
 }
 
 func deleteRecord(ctx context.Context, key string, config Config, resource *Resource) {
-	if err := Delete(ctx, config, resource.Name); err != nil {
+	if err := deleteProvider(ctx, config, resource.Name); err != nil {
 		return
 	}
-	_ = common.RDB.Del(ctx, key).Err()
+	if err := deleteRecordByName(ctx, key, resource.Name); err != nil {
+		common.SysError(common.LogText("Gemini cache renewal failed: %v", err))
+	}
 }
 
 // channelIDFromKey reads the channel segment of a record key written by

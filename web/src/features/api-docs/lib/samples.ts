@@ -22,17 +22,21 @@ import {
   type ApiQuickStartEntry,
   type ApiSampleLanguage,
 } from '../constants'
+import {
+  SEARCH_QUERY,
+  type SampleContext,
+  bearerHeaders,
+  curlRequest,
+  indentedJson,
+  jsonBlock,
+  mcpSamples,
+} from './mcp-samples'
+import { additionalSample } from './operation-samples'
 
-export type SampleContext = {
-  baseUrl: string
-  apiKeyEnv: string
-  model: string
-  /** Endpoint path with `{model}` already replaced. */
-  path: string
-}
+export { type SampleContext } from './mcp-samples'
 
 /** What the quick start asks every client, short enough to retype. */
-export const QUICK_START_PROMPT = 'Say hi in five words.'
+const QUICK_START_PROMPT = 'Say hi in five words.'
 
 /** What a client answers the quick start prompt, shown as the expected reply. */
 const QUICK_START_REPLY = 'Hi, glad to meet you.'
@@ -58,34 +62,6 @@ const SYSTEM_ONE_BODY = {
       criteria: ['unsure', 'fairly sure', 'certain'],
     },
   },
-}
-
-function jsonBlock(value: unknown): string {
-  return JSON.stringify(value, null, 2)
-}
-
-/** Indents a JSON literal so it reads as a continuation of a shell line. */
-function indentedJson(value: unknown, prefix: string): string {
-  return jsonBlock(value).replaceAll('\n', `\n${prefix}`)
-}
-
-function curlRequest(url: string, headers: string[], body?: unknown): string {
-  const args = [`curl ${url}`]
-  for (const header of headers) {
-    args.push(`  -H "${header}"`)
-  }
-  if (body !== undefined) {
-    const json = indentedJson(body, '     ').replaceAll("'", "'\\''")
-    args.push(`  -d '${json}'`)
-  }
-  return args.join(' \\\n')
-}
-
-function bearerHeaders(ctx: SampleContext): string[] {
-  return [
-    `Authorization: Bearer $${ctx.apiKeyEnv}`,
-    'Content-Type: application/json',
-  ]
 }
 
 // ---------------------------------------------------------------------------
@@ -372,8 +348,6 @@ function toolSample(
     ...sample.pythonOutput,
   ].join('\n')
 }
-
-const SEARCH_QUERY = 'BIRD routing daemon configuration'
 const FETCH_URL = 'https://example.com/'
 
 function moonshotSearchSamples(lang: ApiSampleLanguage, ctx: SampleContext) {
@@ -421,104 +395,6 @@ function alphaSearchSamples(lang: ApiSampleLanguage, ctx: SampleContext) {
   })
 }
 
-const MCP_PROTOCOL_VERSION = '2025-06-18'
-const MCP_ACCEPT = 'application/json, text/event-stream'
-const MCP_NOTIFICATION_NOTE =
-  '# The notification returns HTTP 202 with no body.'
-
-function mcpMessages(clientName: ApiSampleLanguage) {
-  return {
-    initialize: {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: clientName, version: '1.0' },
-      },
-    },
-    initialized: { jsonrpc: '2.0', method: 'notifications/initialized' },
-    list: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
-    call: {
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: {
-        name: 'web_search',
-        arguments: { query: SEARCH_QUERY, count: 5 },
-      },
-    },
-  }
-}
-
-function mcpCurlSamples(url: string, ctx: SampleContext): string {
-  const messages = mcpMessages('curl')
-  const headers = [...bearerHeaders(ctx), `Accept: ${MCP_ACCEPT}`]
-  const initializedHeaders = [
-    ...headers,
-    `MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}`,
-  ]
-
-  return [
-    [
-      curlRequest(url, headers, messages.initialize),
-      MCP_NOTIFICATION_NOTE,
-      curlRequest(url, initializedHeaders, messages.initialized),
-    ].join('\n'),
-    curlRequest(url, initializedHeaders, messages.list),
-    curlRequest(url, initializedHeaders, messages.call),
-  ].join('\n\n')
-}
-
-function mcpSamples(lang: ApiSampleLanguage, ctx: SampleContext): string {
-  const url = `${ctx.baseUrl}${ctx.path}`
-  if (lang === 'curl') return mcpCurlSamples(url, ctx)
-
-  const messages = mcpMessages('python')
-  return [
-    '# python -m pip install requests',
-    'import os',
-    'import requests',
-    '',
-    `url = ${JSON.stringify(url)}`,
-    'headers = {',
-    `    "Authorization": f"Bearer {os.environ['${ctx.apiKeyEnv}']}",`,
-    `    "Accept": "${MCP_ACCEPT}",`,
-    '}',
-    '',
-    'def rpc_result(response):',
-    '    response.raise_for_status()',
-    '    message = response.json()',
-    '    if "error" in message:',
-    '        raise RuntimeError(message["error"]["message"])',
-    '    return message["result"]',
-    '',
-    'result = rpc_result(requests.post(',
-    '    url, headers=headers, timeout=60,',
-    `    json=${JSON.stringify(messages.initialize)},`,
-    '))',
-    'headers["MCP-Protocol-Version"] = result["protocolVersion"]',
-    MCP_NOTIFICATION_NOTE,
-    'requests.post(',
-    '    url, headers=headers, timeout=60,',
-    `    json=${JSON.stringify(messages.initialized)},`,
-    ').raise_for_status()',
-    '',
-    'tools = rpc_result(requests.post(',
-    '    url, headers=headers, timeout=60,',
-    `    json=${JSON.stringify(messages.list)},`,
-    '))',
-    'print([tool["name"] for tool in tools["tools"]])',
-    '',
-    'result = rpc_result(requests.post(',
-    '    url, headers=headers, timeout=60,',
-    `    json=${JSON.stringify(messages.call)},`,
-    '))',
-    'print(result["content"])',
-  ].join('\n')
-}
-
 const SAMPLE_BUILDERS: Record<
   string,
   (lang: ApiSampleLanguage, ctx: SampleContext) => string
@@ -546,7 +422,7 @@ export function buildEndpointSample(
   ctx: SampleContext
 ): string | null {
   const builder = SAMPLE_BUILDERS[endpointId]
-  return builder ? builder(lang, ctx) : null
+  return builder ? builder(lang, ctx) : additionalSample(endpointId, lang, ctx)
 }
 
 // ---------------------------------------------------------------------------

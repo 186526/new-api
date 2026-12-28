@@ -31,3 +31,17 @@ func TestDefaultsAndValidation(t *testing.T) {
 	setting = defaultSetting
 	UpdateAndSync()
 }
+func TestDefaultDollarsPreserveOldInternalQuota(t *testing.T) {
+	policy := defaultSetting
+	amount, err := policy.FallbackQuota()
+	require.NoError(t, err)
+	require.Equal(t, 1000, amount)
+	policy.PrechargePerRequest = 17
+	amount, err = policy.FallbackQuota()
+	require.NoError(t, err)
+	require.Equal(t, 17, amount)
+	policy.PricingVersion = 2
+	amount, err = policy.FallbackQuota()
+	require.NoError(t, err)
+	require.Equal(t, 1000, amount)
+}

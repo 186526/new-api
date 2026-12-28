@@ -94,6 +94,7 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 	}
 
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+	pinned, _ := common.GetContextKeyType[pluginruntime.PinnedPlugin](c, pluginruntime.ContextKeyPinnedPlugin)
 	platforms := taskPluginLegacyPlatforms(meta)
 	allowedPlatform := make(map[constant.TaskPlatform]struct{}, len(platforms))
 	for _, platform := range platforms {
@@ -110,7 +111,7 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 		if !exist || task == nil {
 			return &originTaskIntentError{Code: "origin_task_not_found", Message: "origin task not found or not owned by you", StatusCode: http.StatusBadRequest}
 		}
-		if _, allowed := allowedPlatform[task.Platform]; !allowed {
+		if _, allowed := allowedPlatform[task.Platform]; !allowed || ambiguousQueryPlatform(pinned.Generation, task.Platform) {
 			return &originTaskIntentError{Code: "origin_task_platform_mismatch", Message: "origin task does not belong to this plugin", StatusCode: http.StatusBadRequest}
 		}
 		if channelID == 0 {

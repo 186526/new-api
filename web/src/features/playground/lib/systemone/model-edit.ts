@@ -17,36 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /** Editing the visual model, and the checks a document cannot express. */
-import type {
-  SystemOneQuestion,
-  SystemOneQuestionType,
-  SystemOneVisualModel,
-} from './model'
+import type { SystemOneVisualModel } from './model'
 import { problem, type SystemOneProblem } from './problem'
-
-/** An empty question of the given type, named as the caller asks. */
-export function emptyQuestion(
-  type: SystemOneQuestionType,
-  name: string
-): SystemOneQuestion {
-  switch (type) {
-    case 'noul':
-      return { name, type }
-    case 'choice':
-      return {
-        name,
-        type,
-        options: [
-          { name: 'yes', description: '' },
-          { name: 'no', description: '' },
-        ],
-      }
-    case 'score':
-      return { name, type, levels: ['low', 'medium', 'high'] }
-    case 'box':
-      return { name, type }
-  }
-}
 
 /**
  * Checks the visual model for the things a document cannot express: two

@@ -72,12 +72,11 @@ describe('json code editor utils', () => {
 
   test('coalesces scroll updates while keeping line numbers horizontally fixed', () => {
     const source = { scrollLeft: 12, scrollTop: 40 }
-    const contentLayer = { style: { transform: '' } }
     const lineNumberLayer = { style: { transform: '' } }
     const queuedFrames: Array<() => void> = []
     const synchronizer = createScrollLayerSynchronizer(
       source,
-      { contentLayer, lineNumberLayer },
+      { lineNumberLayer },
       (callback) => {
         queuedFrames.push(callback)
         return queuedFrames.length
@@ -93,7 +92,7 @@ describe('json code editor utils', () => {
 
     queuedFrames[0]()
 
-    expect(contentLayer.style.transform).toBe('translate3d(-24px, -80px, 0)')
+    expect(lineNumberLayer.style.transform).not.toContain('-24px')
     expect(lineNumberLayer.style.transform).toBe('translate3d(0, -80px, 0)')
   })
 })

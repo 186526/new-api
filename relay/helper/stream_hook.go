@@ -58,7 +58,7 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 	if len(chain) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), streamObserveTimeout)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), streamObserveTimeout)
 	defer cancel()
 	observed := observeStreamScopes(ctx, chain, streamObservationInput(c, info))
 	if observed == nil {

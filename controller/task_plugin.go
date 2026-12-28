@@ -117,18 +117,19 @@ func GetTaskPluginVersions(c *gin.Context) {
 }
 
 type taskPluginListItem struct {
-	Meta          jsplugin.Meta  `json:"meta"`
-	Source        string         `json:"source"`
-	Enabled       bool           `json:"enabled"`
-	Active        bool           `json:"active"`
-	SourceHash    string         `json:"source_hash"`
-	HasIcon       bool           `json:"has_icon"`
-	Remark        string         `json:"remark"`
-	RuntimeStatus string         `json:"runtime_status"`
-	RuntimeError  string         `json:"runtime_error,omitempty"`
-	FactoryMeta   *jsplugin.Meta `json:"factory_meta,omitempty"`
-	ChannelCount  int            `json:"channel_count"`
-	InFlightCount int64          `json:"in_flight_count"`
+	Runtime       *jsplugin.RuntimeStats `json:"runtime,omitempty"`
+	Meta          jsplugin.Meta          `json:"meta"`
+	Source        string                 `json:"source"`
+	Enabled       bool                   `json:"enabled"`
+	Active        bool                   `json:"active"`
+	SourceHash    string                 `json:"source_hash"`
+	HasIcon       bool                   `json:"has_icon"`
+	Remark        string                 `json:"remark"`
+	RuntimeStatus string                 `json:"runtime_status"`
+	RuntimeError  string                 `json:"runtime_error,omitempty"`
+	FactoryMeta   *jsplugin.Meta         `json:"factory_meta,omitempty"`
+	ChannelCount  int                    `json:"channel_count"`
+	InFlightCount int64                  `json:"in_flight_count"`
 }
 
 type taskPluginRebuildOutcome struct {
@@ -186,6 +187,10 @@ func ListTaskPlugins(c *gin.Context) {
 		factoryMeta, hasFactory := factory[key]
 		row, hasOverride := activeRows[key]
 		item := taskPluginListItem{Enabled: true, Active: true, RuntimeStatus: "registered"}
+		if plugin, ok := jsplugin.DefaultRegistry.Get(key); ok {
+			stats := plugin.Engine.Stats()
+			item.Runtime = &stats
+		}
 		if hasOverride {
 			item.Source = "override"
 			if hasFactory {
@@ -773,6 +778,8 @@ func syncTaskPluginsOnceContext(ctx context.Context) error {
 		source, compileErr := model.GetTaskPluginSource(plugin.Id)
 		if compileErr != nil {
 			compileErr = fmt.Errorf("load source: %w", compileErr)
+		} else if fmt.Sprintf("%x", sha256.Sum256([]byte(source))) != plugin.SourceHash {
+			compileErr = errors.New("plugin integrity check failed")
 		} else {
 			compiled, compileErr = jsplugin.CompilePlugin(string(source), jsplugin.Options{Key: plugin.Key, Version: plugin.Version})
 		}
@@ -859,14 +866,34 @@ func syncTaskPluginsOnceContext(ctx context.Context) error {
 }
 
 func SyncTaskPluginsOnce() {
+	if err := syncExtensions(); err != nil {
+		common.SysError(common.LogText("plugin binding synchronization failed"))
+	}
 	if err := syncTaskPluginsOnce(); err != nil {
 		common.SysError(err.Error())
 	}
 }
 
-func SyncTaskPlugins() {
-	SyncTaskPluginsOnce()
-	for range time.NewTicker(30 * time.Second).C {
-		SyncTaskPluginsOnce()
+// Load bindings before accepting traffic so a cold start cannot bypass a request filter.
+func StartPluginSync(parent context.Context) (context.CancelFunc, error) {
+	if err := syncExtensions(); err != nil {
+		return nil, err
 	}
+	if err := syncTaskPluginsOnceContext(parent); err != nil {
+		common.SysError(err.Error())
+	}
+	ctx, cancel := context.WithCancel(parent)
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				SyncTaskPluginsOnce()
+			}
+		}
+	}()
+	return cancel, nil
 }

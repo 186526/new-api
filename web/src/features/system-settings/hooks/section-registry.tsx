@@ -1,4 +1,3 @@
-import { createSectionRegistry } from '../utils/section-registry'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,10 +16,36 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { createSectionRegistry } from '../utils/section-registry'
 import { AdminHookScriptsSection } from './components/admin-hook-scripts-section'
+import { UserHookSettingsCard } from './components/user-hook-settings-card'
 import type { AdminHookSettings } from './defaults'
 
+function userHookDefaults(settings: AdminHookSettings) {
+  return {
+    'user_hook.enabled': settings['user_hook.enabled'],
+    'user_hook.max_scripts_per_user':
+      settings['user_hook.max_scripts_per_user'],
+    'user_hook.max_script_bytes': settings['user_hook.max_script_bytes'],
+    'user_hook.timeout_ms': settings['user_hook.timeout_ms'],
+    'user_hook.allow_model_rewrite': settings['user_hook.allow_model_rewrite'],
+    'user_hook.allow_respond': settings['user_hook.allow_respond'],
+    'user_hook.allow_routing_hints': settings['user_hook.allow_routing_hints'],
+    'user_hook.allow_search': settings['user_hook.allow_search'],
+    'user_hook.allow_fetch': settings['user_hook.allow_fetch'],
+    'user_hook.allow_safeguard': settings['user_hook.allow_safeguard'],
+    'user_hook.allowed_groups': settings['user_hook.allowed_groups'],
+  }
+}
+
 const hookSections = [
+  {
+    id: 'user-hooks',
+    titleKey: 'User Hook',
+    build: (settings: AdminHookSettings) => (
+      <UserHookSettingsCard defaultValues={userHookDefaults(settings)} />
+    ),
+  },
   {
     id: 'scripts',
     titleKey: 'Hook scripts',
@@ -32,7 +57,7 @@ const hookSections = [
   },
 ] as const
 
-export type HookSectionId = (typeof hookSections)[number]['id']
+type HookSectionId = (typeof hookSections)[number]['id']
 const registry = createSectionRegistry<HookSectionId, AdminHookSettings>({
   sections: hookSections,
   defaultSection: 'scripts',

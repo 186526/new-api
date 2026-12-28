@@ -832,6 +832,123 @@
         ]
       }
     },
+    "/hailuo/v1/query/video_generation": {
+      "get": {
+        "summary": "查询 MiniMax 视频任务",
+        "operationId": "getHailuoVideoStatus",
+        "tags": [
+          "视频生成/MiniMax格式"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "task_id",
+            "required": true,
+            "description": "网关公开任务编号，只提交一次。",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 191
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务状态与公开文件编号",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "task_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "file_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "任务编号为空或重复"
+          },
+          "401": {
+            "description": "认证失败"
+          },
+          "404": {
+            "description": "没有可读取的任务"
+          }
+        }
+      }
+    },
+    "/hailuo/v1/files/retrieve": {
+      "get": {
+        "summary": "获取 MiniMax 视频下载地址",
+        "operationId": "retrieveHailuoFile",
+        "tags": [
+          "视频生成/MiniMax格式"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "file_id",
+            "required": true,
+            "description": "网关公开任务编号，只提交一次。",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 191
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "视频文件及签名下载地址",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "object",
+                      "properties": {
+                        "file_id": {
+                          "type": "string"
+                        },
+                        "download_url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "filename": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "base_resp": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "任务编号为空或重复"
+          },
+          "401": {
+            "description": "认证失败"
+          },
+          "404": {
+            "description": "没有可读取的任务"
+          }
+        }
+      }
+    },
     "/kling/v1/videos/text2video": {
       "post": {
         "summary": "Kling 文生视频",

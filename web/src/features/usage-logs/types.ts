@@ -27,6 +27,24 @@ import type {
   VirtualRoute,
 } from './components/dialogs/gateway-diagnostics'
 import type { UsageLog } from './data/schema'
+import type {
+  TaskLog,
+  TaskPluginInfo,
+  TaskPluginRuntimeInfo,
+} from './task-log-types'
+
+export {
+  type AudioClip,
+  type TaskArtifact,
+  type TaskArtifactProjection,
+  type TaskArtifactsResponse,
+  type TaskArtifactType,
+  type TaskLog,
+  type TaskPluginAuthor,
+  type TaskPluginInfo,
+  type TaskPluginRuntimeInfo,
+} from './task-log-types'
+
 // ============================================================================
 // Log Category Types
 // ============================================================================
@@ -43,7 +61,7 @@ export type LogCategory = 'common' | 'drawing' | 'task'
 /**
  * Common filters (shared across all log types)
  */
-export interface CommonFilters {
+interface CommonFilters {
   startTime?: Date
   endTime?: Date
   channel?: string
@@ -110,7 +128,7 @@ export const USAGE_BILLING_PATH = {
   GEMINI_ESTIMATED: 'billing-usage-gemini-estimated',
 } as const
 
-export type UsageBillingPath =
+type UsageBillingPath =
   (typeof USAGE_BILLING_PATH)[keyof typeof USAGE_BILLING_PATH]
 
 // How the relay built this attempt's upstream body, published by
@@ -121,14 +139,14 @@ export interface RequestShapeInfo {
   reasons: string[]
 }
 
-export interface ToolSurchargeItem {
+interface ToolSurchargeItem {
   name: string
   count: number
   price: number
 }
 
 /** One tool a relay request ran inside its own loop, beside the model rounds. */
-export type ServerToolCall = {
+type ServerToolCall = {
   tool: string
   contract: string
   provider?: string
@@ -139,13 +157,13 @@ export type ServerToolCall = {
   model: string
 }
 
-export type ServerToolCharge = {
+type ServerToolCharge = {
   model: string
   channel_id: number
   quota: number
 }
 
-export type ServerSearchRound = {
+type ServerSearchRound = {
   quota: number
   tier?: string
 }
@@ -406,111 +424,6 @@ export interface MidjourneyLog {
   other?: string
   created_at?: number
   updated_at?: number
-}
-
-// ============================================================================
-// Task Logs Types
-// ============================================================================
-
-export interface TaskLog {
-  id: number
-  user_id: number
-  username?: string
-  platform: string // suno, kling, runway, etc.
-  task_id: string
-  action: string // MUSIC, LYRICS, GENERATE, TEXT_GENERATE, etc.
-  channel_id: number
-  group: string
-  quota: number
-  submit_time: number // seconds
-  start_time?: number // seconds
-  finish_time?: number // seconds
-  progress?: string
-  progress_message_en?: string
-  data?: unknown
-  properties?: {
-    input?: string
-    upstream_model_name?: string
-    origin_model_name?: string
-  }
-  legacy_video_available?: boolean
-  // A synchronous result returned inline and never persisted; artifact
-  // retrieval is not offered for it.
-  result_discarded?: boolean
-  fail_reason?: string
-  status: string // NOT_START, SUBMITTED, IN_PROGRESS, SUCCESS, FAILURE, QUEUED, UNKNOWN
-  admin_info?: {
-    request_id?: string
-    request_path?: string
-    task_plugin?: TaskPluginInfo
-  }
-  root_info?: {
-    task_plugin?: TaskPluginRuntimeInfo
-    upstream_task_id?: string
-    node_name?: string
-  }
-  created_at?: number
-  updated_at?: number
-}
-
-export interface TaskPluginInfo {
-  key: string
-  name: string
-  version?: string
-  author?: TaskPluginAuthor
-}
-
-export interface TaskPluginAuthor {
-  name: string
-  url?: string
-}
-
-export interface TaskPluginRuntimeInfo {
-  key: string
-  version: string
-  api_version: number
-  generation: number
-}
-
-export type TaskArtifactType = 'image' | 'video' | 'audio' | 'file'
-
-export interface TaskArtifact {
-  key: string
-  type: TaskArtifactType
-  mime_type?: string
-  content_url: string
-}
-
-export interface AudioClip {
-  clip_id?: string
-  id?: string
-  title?: string
-  tags?: string
-  duration?: number
-  audio_url?: string
-  image_url?: string
-  image_large_url?: string
-  metadata?: {
-    tags?: string
-    duration?: number
-  }
-}
-
-export interface TaskArtifactProjection {
-  artifacts: TaskArtifact[]
-  legacyContentUrl?: string
-  legacyAudioClips?: AudioClip[]
-}
-
-export interface TaskArtifactsResponse {
-  success: boolean
-  message?: string
-  code?: string
-  data?: {
-    artifacts?: unknown
-    legacy_content_url?: unknown
-    legacy_audio_clips?: unknown
-  }
 }
 
 // ============================================================================

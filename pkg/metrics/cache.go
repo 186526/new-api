@@ -8,6 +8,7 @@ import (
 
 	"github.com/186526/new-api/common"
 
+	"github.com/go-redis/redis/v8"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -89,27 +90,90 @@ func (redisCacheCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- redisKeysDesc
 	ch <- redisEvictedDesc
 	ch <- redisExpiredDesc
+	for _, desc := range redisInstance {
+		ch <- desc
+	}
 }
 
+var redisInstance = map[string]*prometheus.Desc{
+	"up":            instanceDesc("up"),
+	"used_memory":   instanceDesc("used_memory_bytes"),
+	"maxmemory":     instanceDesc("maxmemory_bytes"),
+	"errorstat_OOM": instanceDesc("oom_total"),
+}
+
+func instanceDesc(name string) *prometheus.Desc {
+	return prometheus.NewDesc("newapi_redis_instance_"+name, "Redis "+name+" by storage role.", []string{"store"}, nil)
+}
+
+var replayClient func() *redis.Client
+
+func SetReplayClient(source func() *redis.Client) { replayClient = source }
+
 func (redisCacheCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), redisScrapeTimeout)
+	defer cancel()
+	var primary *redis.Client
+	if common.RedisEnabled {
+		primary = common.RDB
+	}
+	scrapeRedis(ctx, ch, primary, "main")
+	if replayClient != nil {
+		scrapeRedis(ctx, ch, replayClient(), "replay")
+	}
+}
+
+func scrapeRedis(ctx context.Context, ch chan<- prometheus.Metric, client *redis.Client, store string) {
 	up := 0.0
-	if common.RedisEnabled && common.RDB != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), redisScrapeTimeout)
-		defer cancel()
-		if info, err := common.RDB.Info(ctx, "stats").Result(); err == nil {
-			up = 1
-			values := parseRedisInfo(info)
-			ch <- prometheus.MustNewConstMetric(redisHitsDesc, prometheus.CounterValue, float64(values["keyspace_hits"]))
-			ch <- prometheus.MustNewConstMetric(redisMissesDesc, prometheus.CounterValue, float64(values["keyspace_misses"]))
-			ch <- prometheus.MustNewConstMetric(redisMemoryDesc, prometheus.GaugeValue, float64(values["used_memory"]))
-			ch <- prometheus.MustNewConstMetric(redisEvictedDesc, prometheus.CounterValue, float64(values["evicted_keys"]))
-			ch <- prometheus.MustNewConstMetric(redisExpiredDesc, prometheus.CounterValue, float64(values["expired_keys"]))
+	defer func() {
+		ch <- prometheus.MustNewConstMetric(redisInstance["up"], prometheus.GaugeValue, up, store)
+		if store == "main" {
+			ch <- prometheus.MustNewConstMetric(redisUpDesc, prometheus.GaugeValue, up)
 		}
-		if size, err := common.RDB.DBSize(ctx).Result(); err == nil {
-			ch <- prometheus.MustNewConstMetric(redisKeysDesc, prometheus.GaugeValue, float64(size))
+	}()
+	if client == nil {
+		return
+	}
+	pipe := client.Pipeline()
+	defer pipe.Close()
+	stats := pipe.Info(ctx, "stats")
+	memory := pipe.Info(ctx, "memory")
+	errors := pipe.Info(ctx, "errorstats")
+	size := pipe.DBSize(ctx)
+	_, err := pipe.Exec(ctx)
+	if err != nil {
+		return
+	}
+	values := parseRedisInfo(stats.Val() + "\n" + memory.Val() + "\n" + errors.Val())
+	if _, ok := values["used_memory"]; !ok {
+		return
+	}
+	if _, ok := values["maxmemory"]; !ok {
+		return
+	}
+	up = 1
+	for key, desc := range redisInstance {
+		if value, ok := values[key]; ok {
+			kind := prometheus.GaugeValue
+			if key == "errorstat_OOM" {
+				kind = prometheus.CounterValue
+			}
+			ch <- prometheus.MustNewConstMetric(desc, kind, float64(value), store)
 		}
 	}
-	ch <- prometheus.MustNewConstMetric(redisUpDesc, prometheus.GaugeValue, up)
+	if store != "main" {
+		return
+	}
+	ch <- prometheus.MustNewConstMetric(redisKeysDesc, prometheus.GaugeValue, float64(size.Val()))
+	ch <- prometheus.MustNewConstMetric(redisMemoryDesc, prometheus.GaugeValue, float64(values["used_memory"]))
+	for key, desc := range map[string]*prometheus.Desc{
+		"keyspace_hits": redisHitsDesc, "keyspace_misses": redisMissesDesc,
+		"evicted_keys": redisEvictedDesc, "expired_keys": redisExpiredDesc,
+	} {
+		if value, ok := values[key]; ok {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.CounterValue, float64(value))
+		}
+	}
 }
 
 // parseRedisInfo reads the "field:value" lines of one INFO section and ignores
@@ -118,12 +182,18 @@ func parseRedisInfo(info string) map[string]int64 {
 	values := make(map[string]int64)
 	for line := range strings.SplitSeq(info, "\n") {
 		line = strings.TrimSpace(line)
+		if strings.EqualFold(line, "# Errorstats") {
+			values["errorstat_OOM"] = 0
+		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		key, raw, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
+		}
+		if key == "errorstat_OOM" {
+			raw = strings.TrimPrefix(raw, "count=")
 		}
 		if value, err := strconv.ParseInt(raw, 10, 64); err == nil {
 			values[key] = value

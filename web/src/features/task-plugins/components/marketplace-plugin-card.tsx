@@ -57,7 +57,10 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
   const channelTypes = plugin.channelTypes ?? []
   const latestEntry = findMarketplaceVersion(plugin, plugin.latest)
   const labelClass = 'text-muted-foreground text-[11px] font-medium select-none'
-  const builtInVersion = marketplaceBuiltInVersion(props.installed)
+  const task = (latestEntry?.kind ?? 'task') === 'task'
+  const builtInVersion = task
+    ? marketplaceBuiltInVersion(props.installed)
+    : undefined
   // Same-origin-as-index rule as the source itself: a logo is only ever
   // fetched from the repository the administrator chose to trust.
   const iconUrl =
@@ -83,11 +86,11 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
           <div className='min-w-0'>
             <div className='truncate text-sm font-medium'>{plugin.name}</div>
             <div className='text-muted-foreground truncate font-mono text-xs'>
-              {plugin.key}
+              {plugin.key} · {latestEntry?.kind ?? 'task'}
             </div>
           </div>
         </div>
-        <InstallStateBadge state={props.installState} />
+        {task && <InstallStateBadge state={props.installState} />}
       </div>
 
       <PluginWebsiteLink website={plugin.website} />
@@ -108,7 +111,7 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
           <div className='truncate text-xs'>
             {channelTypes.length > 0
               ? t(getChannelTypeLabel(channelTypes[0]))
-              : t('Task Plugin')}
+              : (latestEntry?.kind ?? t('Task Plugin'))}
           </div>
         </div>
         <div className='min-w-0'>
@@ -210,8 +213,8 @@ function MarketplacePluginLogo(props: MarketplacePluginLogoProps) {
       props.iconUrl,
       props.sha256 ?? '',
     ],
-    queryFn: () =>
-      fetchPluginIconDataUri(props.iconUrl, { sha256: props.sha256 }),
+    queryFn: ({ signal }) =>
+      fetchPluginIconDataUri(props.iconUrl, { sha256: props.sha256, signal }),
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     meta: { errorToast: false },

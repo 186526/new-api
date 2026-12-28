@@ -17,30 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { AlertCircle, Braces, CheckCircle2, Code2, Copy } from 'lucide-react'
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentProps,
-} from 'react'
+import { useMemo, useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
-import { Yace, type Highlighter, type Plugin } from 'yace'
-import { code } from 'yace/highlighters/code'
-import { autoClose, history, tab } from 'yace/plugins'
 
 import {
-  createScrollLayerSynchronizer,
   formatJsonDraft,
-  getCursorLocation,
   getJsonValidationState,
-  jsonSmartEnter,
-  newlineInString,
   type CursorLocation,
 } from '@/components/json-code-editor/json-code-editor-utils'
+import { JsonInput } from '@/components/json-code-editor/json-input'
 import { Button } from '@/components/ui/button'
-import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { cn } from '@/lib/utils'
 
 export type JsonCodeEditorProps = Omit<
@@ -56,12 +43,6 @@ export type JsonCodeEditorProps = Omit<
   heightClassName?: string
   placeholder?: string
   ariaLabel?: string
-  /**
-   * Replaces the JSON highlighter, so a draft held in a JSON document can be
-   * shown in its own language (the Hook editor shows each script as
-   * JavaScript). The document still has to parse as JSON.
-   */
-  highlighter?: Highlighter
   /**
    * Lets Enter start a new line inside a string instead of closing the
    * line, so a formatted JSON document can hold multi-line script text.
@@ -80,7 +61,6 @@ export function JsonCodeEditor({
   heightClassName = 'h-56 min-h-56 max-h-56',
   placeholder,
   ariaLabel,
-  highlighter,
   allowMultiple = false,
   className,
   id,
@@ -90,191 +70,19 @@ export function JsonCodeEditor({
   ...rootProps
 }: JsonCodeEditorProps) {
   const { t } = useTranslation()
-  const mountRef = useRef<HTMLDivElement>(null)
-  const editorRef = useRef<Yace | null>(null)
-  const latestValueRef = useRef(value)
-  const latestOnChangeRef = useRef(onChange)
-  const latestOnBlurRef = useRef(onBlur)
+  const { copyToClipboard } = useCopyToClipboard({
+    errorMessage: t('Failed to copy'),
+  })
   const [cursorLocation, setCursorLocation] = useState<CursorLocation>({
     line: 1,
     column: 1,
   })
   const jsonStatus = useMemo(() => getJsonValidationState(value), [value])
-  const editorPlugins = useMemo<Plugin[]>(
-    () => [
-      history(),
-      tab('  '),
-      allowMultiple ? newlineInString() : jsonSmartEnter(),
-      autoClose({ '"': '"', '{': '}', '[': ']' }),
-    ],
-    [allowMultiple]
-  )
-
-  latestValueRef.current = value
-  latestOnChangeRef.current = onChange
-  latestOnBlurRef.current = onBlur
-
-  const highlighterRef = useRef(highlighter ?? code())
-  highlighterRef.current = highlighter ?? highlighterRef.current
-
-  useEffect(() => {
-    const mountNode = mountRef.current
-    if (!mountNode) {
-      return
-    }
-
-    const editor = new Yace(mountNode, {
-      value: latestValueRef.current,
-      lineNumbers: true,
-      highlighters: [highlighterRef.current],
-      plugins: editorPlugins,
-      styles: {
-        color: 'inherit',
-        fontSize: '0.75rem',
-        lineHeight: '1.25rem',
-        minHeight: '100%',
-        overflow: 'hidden',
-        padding: '0.5rem 0.75rem 0.5rem 0.5rem',
-      },
-    })
-    editorRef.current = editor
-
-    const handleUpdate = (nextValue: string) => {
-      if (nextValue !== latestValueRef.current) {
-        latestOnChangeRef.current(nextValue)
-      }
-    }
-    const updateCursorLocation = () => {
-      setCursorLocation(
-        getCursorLocation(editor.value, editor.textarea.selectionStart)
-      )
-    }
-    const lineNumberLayer = [...mountNode.querySelectorAll('pre')].find(
-      (preLayer) => preLayer !== editor.pre
-    )
-    const scrollSynchronizer = lineNumberLayer
-      ? createScrollLayerSynchronizer(editor.textarea, {
-          contentLayer: editor.pre,
-          lineNumberLayer,
-        })
-      : null
-    const syncScrollLayers = () => scrollSynchronizer?.sync()
-    const handleBlur = () => latestOnBlurRef.current?.()
-
-    editor.onUpdate(handleUpdate)
-    editor.textarea.addEventListener('click', updateCursorLocation)
-    editor.textarea.addEventListener('input', updateCursorLocation)
-    editor.textarea.addEventListener('keyup', updateCursorLocation)
-    editor.textarea.addEventListener('select', updateCursorLocation)
-    editor.textarea.addEventListener('blur', handleBlur)
-    editor.textarea.addEventListener('scroll', syncScrollLayers, {
-      passive: true,
-    })
-    editor.textarea.classList.add('json-code-editor-textarea')
-    editor.pre.classList.add('json-code-editor-highlight')
-    editor.pre.setAttribute('aria-hidden', 'true')
-    if (lineNumberLayer) {
-      lineNumberLayer.classList.add('json-code-editor-lines')
-      lineNumberLayer.setAttribute('aria-hidden', 'true')
-    }
-    updateCursorLocation()
-
-    return () => {
-      editor.textarea.removeEventListener('click', updateCursorLocation)
-      editor.textarea.removeEventListener('input', updateCursorLocation)
-      editor.textarea.removeEventListener('keyup', updateCursorLocation)
-      editor.textarea.removeEventListener('select', updateCursorLocation)
-      editor.textarea.removeEventListener('blur', handleBlur)
-      editor.textarea.removeEventListener('scroll', syncScrollLayers)
-      editor.destroy()
-      editorRef.current = null
-    }
-  }, [editorPlugins])
-
-  useEffect(() => {
-    const textarea = editorRef.current?.textarea ?? null
-    textareaRef?.(textarea)
-
-    return () => textareaRef?.(null)
-  }, [textareaRef])
-
-  useEffect(() => {
-    const editor = editorRef.current
-    if (!editor || editor.value === value) {
-      return
-    }
-
-    editor.update({ value })
-  }, [value])
-
-  useEffect(() => {
-    const editor = editorRef.current
-    if (!editor) {
-      return
-    }
-
-    const resolvedAriaInvalid = ariaInvalid ?? !jsonStatus.isValid
-
-    editor.textarea.disabled = Boolean(disabled)
-    editor.textarea.id = id ?? ''
-    editor.textarea.name = name ?? ''
-
-    if (ariaLabel) {
-      editor.textarea.setAttribute('aria-label', ariaLabel)
-    } else {
-      editor.textarea.removeAttribute('aria-label')
-    }
-
-    if (dataFormRoot) {
-      editor.textarea.setAttribute('data-form-root', String(dataFormRoot))
-    } else {
-      editor.textarea.removeAttribute('data-form-root')
-    }
-
-    if (placeholder) {
-      editor.textarea.placeholder = placeholder
-    } else {
-      editor.textarea.removeAttribute('placeholder')
-    }
-
-    if (resolvedAriaInvalid) {
-      editor.textarea.setAttribute('aria-invalid', String(resolvedAriaInvalid))
-    } else {
-      editor.textarea.removeAttribute('aria-invalid')
-    }
-
-    if (ariaDescribedBy) {
-      editor.textarea.setAttribute('aria-describedby', ariaDescribedBy)
-    } else {
-      editor.textarea.removeAttribute('aria-describedby')
-    }
-  }, [
-    ariaDescribedBy,
-    ariaInvalid,
-    ariaLabel,
-    disabled,
-    dataFormRoot,
-    id,
-    jsonStatus.isValid,
-    name,
-    placeholder,
-  ])
-
   const formatJson = () => {
     const result = formatJsonDraft(value)
     if (result.didFormat) {
       onChange(result.value)
     }
-  }
-
-  const handleCopy = async () => {
-    const didCopy = await copyToClipboard(value)
-    if (didCopy) {
-      toast.success(t('Copied to clipboard'))
-      return
-    }
-
-    toast.error(t('Failed to copy'))
   }
 
   const statusMessage = t(jsonStatus.messageKey)
@@ -316,7 +124,7 @@ export function JsonCodeEditor({
             variant='ghost'
             size='sm'
             className='h-6 px-2 text-xs'
-            onClick={handleCopy}
+            onClick={() => void copyToClipboard(value)}
             disabled={disabled || !value}
           >
             <Copy className='mr-1 h-3.5 w-3.5' aria-hidden='true' />
@@ -338,13 +146,25 @@ export function JsonCodeEditor({
       <div
         className={cn(
           'bg-background relative overflow-hidden pl-2',
-          'has-[textarea:disabled]:bg-input/30 has-[textarea:disabled]:opacity-70',
+          disabled && 'bg-input/30 opacity-70',
           heightClassName
         )}
       >
-        <div
-          ref={mountRef}
-          className='json-code-editor-yace text-foreground h-full font-mono text-xs leading-5'
+        <JsonInput
+          value={value}
+          onChange={onChange}
+          onBlur={onBlur}
+          name={name}
+          textareaRef={textareaRef}
+          allowMultiple={allowMultiple}
+          disabled={disabled}
+          ariaLabel={ariaLabel}
+          id={id}
+          placeholder={placeholder}
+          aria-invalid={ariaInvalid ?? !jsonStatus.isValid}
+          aria-describedby={ariaDescribedBy}
+          data-form-root={dataFormRoot}
+          onCursorChange={setCursorLocation}
         />
       </div>
     </div>

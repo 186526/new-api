@@ -149,7 +149,7 @@ const modelSectionsBeforeHook = [
 
 const modelSections = [...modelSectionsBeforeHook, MODEL_HOOK_SECTION] as const
 
-export type ModelSectionId = (typeof modelSections)[number]['id']
+type ModelSectionId = (typeof modelSections)[number]['id']
 
 const modelsRegistry = createSectionRegistry<ModelSectionId, ModelSettings>({
   sections: modelSections,

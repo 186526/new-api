@@ -137,7 +137,6 @@
               }
             },
             "prompt_tokens_details": {
-              "cached_tokens": 0,
               "text_tokens": 0,
               "audio_tokens": 0,
               "image_tokens": 0
@@ -151,7 +150,6 @@
             "input_tokens": 4,
             "output_tokens": 2,
             "input_tokens_details": {
-              "cached_tokens": 0,
               "text_tokens": 4,
               "audio_tokens": 0,
               "image_tokens": 0

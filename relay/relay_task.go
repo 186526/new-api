@@ -364,8 +364,8 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 	}
 
-	// 10. Parse only. The controller presents the response after the durable
-	// task barrier and billing settlement.
+	// Native SSE routes forward events as the adaptor parses them. Other
+	// responses are presented after persistence and settlement.
 	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
 	if taskErr != nil {
 		return nil, taskErr

@@ -49,5 +49,3 @@ export const MODEL_HOOK_SECTION = {
     )
   },
 } as const
-
-export type ModelHookSectionId = (typeof MODEL_HOOK_SECTION)['id']

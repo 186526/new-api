@@ -85,6 +85,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	identity := storedStreamIdentity(c, info)
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -99,6 +100,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+		data = identity.rewrite(data, streamResponse)
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
 			sr.Stop(err)
 			return
@@ -118,7 +120,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	usage := accumulator.Finish()
 	status := info.StreamStatus
 	if status != nil && responsesStreamTruncated(c, status) {
-		writeResponsesTruncationFrame(c, status)
+		if failure := service.EmptyStreamRefusal(c, info); failure != nil {
+			return nil, failure
+		}
+		writeResponsesTruncationFrame(c, status, identity.id)
 	}
 	return usage, nil
 }
@@ -132,7 +137,7 @@ const responsesTruncatedStreamMessage = "responses stream ended without its term
 // the lane closed the stream with, whether or not the frame can still be
 // delivered, the way the controller records a failure it writes into an open
 // stream.
-func writeResponsesTruncationFrame(c *gin.Context, status *relaycommon.StreamStatus) {
+func writeResponsesTruncationFrame(c *gin.Context, status *relaycommon.StreamStatus, id string) {
 	status.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
 	payload, err := common.Marshal(gin.H{
 		"type": "response.failed",
@@ -148,6 +153,11 @@ func writeResponsesTruncationFrame(c *gin.Context, status *relaycommon.StreamSta
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to marshal the truncation frame: %s", err.Error()))
 		return
+	}
+	if id != "" {
+		if updated, err := sjson.SetBytes(payload, "response.id", id); err == nil {
+			payload = updated
+		}
 	}
 	if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(payload)); err != nil {
 		logger.LogError(c, common.LogText("error writing the truncation frame: %s", err.Error()))

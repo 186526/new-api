@@ -64,12 +64,6 @@ export const playgroundHookSamples: PlaygroundHookSample[] = [
   },
 ]
 
-export const defaultRequestSample = `{
-  "model": "gpt-4o-mini",
-  "stream": false,
-  "messages": [{ "role": "user", "content": "Ping" }]
-}`
-
 export const defaultResponseSample = `{
   "object": "chat.completion",
   "choices": [

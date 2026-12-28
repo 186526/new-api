@@ -115,6 +115,9 @@ func TestMCPRequestErrors(t *testing.T) {
 		{"fractional request ID", `{"jsonrpc":"2.0","id":1.5,"method":"ping"}`, "", http.StatusBadRequest, mcp.InvalidRequest},
 		{"unknown method", `{"jsonrpc":"2.0","id":1,"method":"unknown"}`, "", http.StatusOK, mcp.MethodNotFound},
 		{"unsupported protocol header", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "unsupported", http.StatusBadRequest, mcp.InvalidRequest},
+		{"response and method mixed", `{"jsonrpc":"2.0","id":1,"method":"ping","result":{}}`, "", http.StatusBadRequest, mcp.InvalidRequest},
+		{"wrong field case", `{"jsonrpc":"2.0","id":1,"Method":"ping"}`, "", http.StatusBadRequest, mcp.InvalidRequest},
+		{"invalid argument type", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"safeguard_classifier","arguments":[]}}`, "", http.StatusOK, mcp.InvalidParams},
 		{"invalid params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}`, "", http.StatusOK, mcp.InvalidParams},
 		{"missing tool name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}`, "", http.StatusOK, mcp.InvalidParams},
 	} {
@@ -139,6 +142,8 @@ func TestMCPToolExecutionResponses(t *testing.T) {
 	}{
 		{"execution failed", nil, http.StatusOK, `{"jsonrpc":"2.0","id":3,"result":{"content":[],"isError":true}}`},
 		{"authorization refused", types.NewErrorWithStatusCode(errors.New("denied"), types.ErrorCodeInvalidRequest, http.StatusForbidden), http.StatusForbidden, `{"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"denied"}}`},
+		{"bad argument body", types.NewErrorWithStatusCode(errors.New("bad"), types.ErrorCodeBadRequestBody, http.StatusBadRequest), http.StatusOK, `{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid tool name or arguments"}}`},
+		{"internal tool failure", types.NewError(errors.New("private implementation detail"), types.ErrorCodeQueryDataError), http.StatusInternalServerError, `{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error"}}`},
 		{"invalid arguments", types.NewErrorWithStatusCode(errors.New("invalid"), types.ErrorCodeInvalidRequest, http.StatusBadRequest), http.StatusOK, `{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid tool name or arguments"}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {

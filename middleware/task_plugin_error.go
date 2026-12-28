@@ -19,7 +19,7 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	}
 	pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute)
 	pinned, ok := pinnedValue.(pluginruntime.PinnedRoute)
-	if !exists || !ok || pinned.Plugin == nil {
+	if !exists || !ok || pinned.Plugin == nil || len(pinned.Candidates) > 1 {
 		return false
 	}
 	sanitized := sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)

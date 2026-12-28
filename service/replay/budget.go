@@ -20,6 +20,9 @@ redis.call("EXPIRE",KEYS[1],86400)
 return 1`)
 
 func (run *Run) reserve(ctx context.Context, amount int) error {
+	if !StorageAvailable() {
+		return ErrBudget
+	}
 	policy := gatewaypolicy.Get()
 	if !policy.Enabled || !policy.Replay || amount <= 0 || amount > run.MaxQuota-run.ReservedQuota || amount > policy.ShadowQuota-run.ReservedQuota {
 		return ErrBudget

@@ -36,7 +36,13 @@ func decodeMeta(value any) (Meta, error) {
 	if meta.Key, err = stringMetaField(object, "key"); err != nil {
 		return Meta{}, err
 	}
-	if meta.Name, err = stringMetaField(object, "name"); err != nil {
+	if _, localized := object["name"].(map[string]any); localized {
+		meta.NameI18n, err = localizedTextMetaField(object, "name", maxMetaNameRunes)
+		if err != nil {
+			return Meta{}, err
+		}
+		meta.Name = meta.NameI18n["en"]
+	} else if meta.Name, err = stringMetaField(object, "name"); err != nil {
 		return Meta{}, err
 	}
 	if meta.Icon, err = stringMetaField(object, "icon"); err != nil {

@@ -31,12 +31,7 @@ func renderTaskPluginProtocolFinalResponse(
 	if err != nil {
 		return nil, 0, err
 	}
-	rendererContext, err := taskPluginProtocolRendererContext(
-		protocolRequest,
-		pinned,
-		task,
-		deps.artifactContentURL,
-	)
+	rendererContext, err := taskPluginRenderer{plugin: pinned.Plugin, url: deps.artifactContentURL}.context(ctx, protocolRequest, task)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -76,12 +71,7 @@ func renderTaskPluginProtocolEventsResponse(
 	if err != nil {
 		return nil, 0, err
 	}
-	rendererContext, err := taskPluginProtocolRendererContext(
-		protocolRequest,
-		pinned,
-		task,
-		deps.artifactContentURL,
-	)
+	rendererContext, err := taskPluginRenderer{plugin: pinned.Plugin, url: deps.artifactContentURL}.context(ctx, protocolRequest, task)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -119,21 +109,36 @@ func taskPluginProtocolJSONValue(view dto.TaskView) (any, error) {
 	return pluginruntime.RawJSON(encoded), nil
 }
 
-func taskPluginProtocolRendererContext(
-	request pluginruntime.ProtocolRequestContext,
-	pinned pluginruntime.PinnedEndpoint,
-	task *model.Task,
-	artifactContentURL func(taskID, artifactKey string) (string, error),
-) (map[string]any, error) {
-	rendererContext := request.JSValue()
-	if task == nil || task.Status != model.TaskStatusSuccess {
-		return rendererContext, nil
+func TaskPluginQueryArtifacts(ctx context.Context, plugin *pluginruntime.LoadedPlugin, task *model.Task) (map[string]any, error) {
+	return taskPluginRenderer{plugin: plugin, url: service.BuildTaskArtifactContentURL}.artifacts(ctx, task)
+}
+
+type taskPluginRenderer struct {
+	plugin *pluginruntime.LoadedPlugin
+	url    func(taskID, artifactKey string) (string, error)
+}
+
+func (renderer taskPluginRenderer) context(ctx context.Context, request pluginruntime.ProtocolRequestContext, task *model.Task) (map[string]any, error) {
+	artifacts, err := renderer.artifacts(ctx, task)
+	if err != nil {
+		return nil, err
 	}
-	if pinned.Plugin == nil {
+	arguments := request.JSValue()
+	if artifacts != nil {
+		arguments["artifacts"] = artifacts
+	}
+	return arguments, nil
+}
+
+func (renderer taskPluginRenderer) artifacts(ctx context.Context, task *model.Task) (map[string]any, error) {
+	if task == nil || task.Status != model.TaskStatusSuccess {
+		return nil, nil
+	}
+	if renderer.plugin == nil {
 		return nil, errors.New("task artifact projection is unavailable")
 	}
 
-	artifacts, err := taskjsplugin.New(pinned.Plugin).ListArtifacts(task)
+	artifacts, err := taskjsplugin.New(renderer.plugin).ListArtifactsContext(ctx, task)
 	if err != nil {
 		return nil, fmt.Errorf("project task artifacts: %w", err)
 	}
@@ -141,13 +146,13 @@ func taskPluginProtocolRendererContext(
 	if err != nil {
 		return nil, err
 	}
-	if len(artifacts) > 0 && artifactContentURL == nil {
+	if len(artifacts) > 0 && renderer.url == nil {
 		return nil, errors.New("task artifact projection is unavailable")
 	}
 
 	rendererArtifacts := make(map[string]any, len(artifacts))
 	for _, artifact := range artifacts {
-		contentURL, buildErr := artifactContentURL(task.TaskID, artifact.Key)
+		contentURL, buildErr := renderer.url(task.TaskID, artifact.Key)
 		if buildErr != nil {
 			return nil, fmt.Errorf("build task artifact content URL: %w", buildErr)
 		}
@@ -161,6 +166,5 @@ func taskPluginProtocolRendererContext(
 		}
 		rendererArtifacts[artifact.Key] = item
 	}
-	rendererContext["artifacts"] = rendererArtifacts
-	return rendererContext, nil
+	return rendererArtifacts, nil
 }

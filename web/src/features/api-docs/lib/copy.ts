@@ -39,6 +39,8 @@ import type {
  */
 export function protocolTitle(t: TFunction, id: ApiProtocolId): string {
   switch (id) {
+    case 'files-batches':
+      return t('Files and batches')
     case 'openai-chat':
       return t('apiDocs.protocol.openaiChat.title', {
         defaultValue: 'OpenAI Chat Completions',
@@ -102,10 +104,7 @@ export function groupSummary(t: TFunction, id: ApiProtocolGroupId): string {
           'Endpoints the gateway itself serves: decisions, search and page fetches.',
       })
     case 'service':
-      return t('apiDocs.group.service.summary', {
-        defaultValue:
-          'Long-lived JSON-RPC services a client keeps connected for many calls.',
-      })
+      return t('Files, batches and MCP tools')
   }
 }
 
@@ -119,12 +118,16 @@ export function filterLabel(t: TFunction, filter: ApiProtocolFilter): string {
     case 'tools':
       return t('apiDocs.filter.tools', { defaultValue: 'Tool endpoints' })
     case 'service':
-      return t('apiDocs.filter.service', { defaultValue: 'MCP' })
+      return groupTitle(t, 'service')
   }
 }
 
 export function protocolSummary(t: TFunction, id: ApiProtocolId): string {
   switch (id) {
+    case 'files-batches':
+      return t(
+        'Use the file and batch IDs returned by the gateway. OpenAI and Azure channels store the data.'
+      )
     case 'openai-chat':
       return t('apiDocs.protocol.openaiChat.summary', {
         defaultValue:
@@ -221,6 +224,42 @@ export function protocolAuth(t: TFunction, id: ApiProtocolId): string {
 
 export function endpointDescription(t: TFunction, id: string): string {
   switch (id) {
+    case 'tokenize':
+      return t('Count input tokens')
+    case 'realtime':
+      return t('Start a realtime session')
+    case 'realtime-translations':
+      return t('Translate live audio')
+    case 'responses-ws':
+      return t('Send response.create events')
+    case 'retrieve-response':
+      return t('Retrieve a stored response')
+    case 'delete-response':
+      return t('Delete a stored response')
+    case 'count-tokens':
+      return t('Count Claude input tokens')
+    case 'safeguard':
+      return t('Review tool calls')
+    case 'list-files':
+      return t('List files')
+    case 'upload-file':
+      return t('Upload a JSONL file')
+    case 'retrieve-file':
+      return t('Get file details')
+    case 'delete-file':
+      return t('Delete file')
+    case 'download-file':
+      return t('Download file')
+    case 'list-batches':
+      return t('List batches')
+    case 'create-batch':
+      return t('Create a batch')
+    case 'retrieve-batch':
+      return t('Check batch status')
+    case 'cancel-batch':
+      return t('Cancel batch')
+    case 'batch-output':
+      return t('Download batch output')
     case 'chat-completions':
       return t('apiDocs.endpoint.chatCompletions', {
         defaultValue: 'Create a chat completion from a message list.',
@@ -290,6 +329,8 @@ export function endpointStreamLabel(
   stream: ApiEndpointStream
 ): string {
   switch (stream) {
+    case 'ws':
+      return 'WebSocket'
     case 'sse':
       return t('apiDocs.stream.sse', { defaultValue: 'SSE' })
     case 'none':
@@ -303,6 +344,8 @@ export function endpointStreamDescription(
   stream: ApiEndpointStream
 ): string {
   switch (stream) {
+    case 'ws':
+      return t('Upgrade the connection with HTTP GET')
     case 'sse':
       return t('apiDocs.stream.sseDescription', {
         defaultValue: 'Streams when the request sets stream: true',

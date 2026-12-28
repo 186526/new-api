@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ApiResponse } from '@/features/keys/types'
 
-export type UserHookMode = 'gateway' | 'redact'
+type UserHookMode = 'gateway' | 'redact'
 
 export interface UserHookGuardrails {
   available: boolean
@@ -50,7 +50,7 @@ export interface UserHookDetail extends UserHookSummary {
   script: string
 }
 
-export interface UserHooksResponse {
+interface UserHooksResponse {
   hooks: UserHookSummary[]
 }
 
@@ -90,7 +90,7 @@ export interface UserHookTestRequest {
   stream?: boolean
 }
 
-export interface UserHookRedactMatch {
+interface UserHookRedactMatch {
   id?: number
   scope?: string
   path?: string

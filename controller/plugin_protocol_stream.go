@@ -144,7 +144,7 @@ func streamTaskPluginProtocol(
 			return
 		}
 		hookStarted := deps.now()
-		rendererContext, contextErr := taskPluginProtocolRendererContext(protocolRequest, pinned, task, deps.artifactContentURL)
+		rendererContext, contextErr := taskPluginRenderer{plugin: pinned.Plugin, url: deps.artifactContentURL}.context(observationContext, protocolRequest, task)
 		if contextErr != nil {
 			logger.LogError(c, common.LogText("build task protocol renderer context failed"))
 			writeTaskPluginProtocolFailure(c, machine, lastStatus)

@@ -231,6 +231,7 @@ func initConstantEnv() {
 	constant.TaskPollMaxFailures = GetEnvOrDefault("TASK_POLL_MAX_FAILURES", 20)
 	// 声明式任务协议桥只观察数据库；这些值控制一次客户端观察连接，
 	// 不改变后台轮询或结算生命周期。
+	LoadPluginLimits()
 	constant.TaskPluginProtocolTimeoutSeconds = GetEnvOrDefault("TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS", 600)
 	constant.TaskPluginProtocolTickMilliseconds = GetEnvOrDefault("TASK_PLUGIN_PROTOCOL_TICK_MILLISECONDS", 2000)
 	constant.TaskPluginProtocolTickJitterMilliseconds = GetEnvOrDefault("TASK_PLUGIN_PROTOCOL_TICK_JITTER_MILLISECONDS", 500)
@@ -281,4 +282,12 @@ func initServerRole() {
 	if ServerRole == ServerRoleProxy && Region == "" {
 		log.Fatal("SERVER_ROLE=proxy requires REGION")
 	}
+}
+
+// LoadPluginLimits runs after dotenv, including for factories compiled during init.
+func LoadPluginLimits() {
+	constant.PluginMemoryLimitMB = GetEnvOrDefault("PLUGIN_MEMORY_LIMIT_MB", 512)
+	constant.PluginConcurrency = GetEnvOrDefault("PLUGIN_CONCURRENCY", 0)
+	constant.PluginMaxParked = GetEnvOrDefault("PLUGIN_MAX_PARKED", 0)
+	constant.PluginIdlePoolSize = GetEnvOrDefault("PLUGIN_IDLE_POOL_SIZE", 0)
 }

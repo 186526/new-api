@@ -16,33 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { t } from 'i18next'
-
 import { getGroups as getUserGroups } from '@/features/users/api'
-import { api, type ApiRequestConfig } from '@/lib/api'
+import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
-import {
-  CustomToolRequestError,
-  customToolStatusSchema,
-  customToolsSchema,
-  type CustomToolChange,
-  type CustomTools,
-  type CustomToolStatus,
-} from './lib/custom-tools'
-import {
-  channelEndpointSupportSchema,
-  chatResponsesCoverageSchema,
-  type ChannelEndpointSupport,
-  type ChatResponsesCoverage,
-  type ChatResponsesPolicyDraft,
-} from './lib/endpoint-support'
-import type { InferenceStatus } from './lib/inference-status'
-import {
-  channelToolCatalogSchema,
-  type ChannelToolCatalog,
-} from './lib/websearch-setting'
+import { channelActionConfig } from './channel-api-config'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -57,280 +35,48 @@ import type {
   GetChannelResponse,
   GetChannelsParams,
   GetChannelsResponse,
-  MultiKeyManageParams,
-  MultiKeyStatusResponse,
   SearchChannelsParams,
   SearchChannelsResponse,
   TagOperationParams,
 } from './types'
 
-const channelActionConfig = (
-  config: ApiRequestConfig = {}
-): ApiRequestConfig => ({
-  ...config,
-  skipBusinessError: true,
-  skipErrorHandler: true,
-})
-
-export async function getChannelToolCapabilities(
-  signal: AbortSignal
-): Promise<ChannelToolCatalog> {
-  const response = await api.get<{ success: boolean; data: unknown }>(
-    '/api/channel/tool_capabilities',
-    channelActionConfig({ signal, disableDuplicate: true })
-  )
-  return channelToolCatalogSchema.parse(
-    requireServerSuccess(response.data).data
-  )
-}
-
-export async function getChannelEndpointSupport(
-  channelId: number,
-  signal: AbortSignal
-): Promise<ChannelEndpointSupport> {
-  const response = await api.get<{ success: boolean; data: unknown }>(
-    '/api/channel/endpoint-support',
-    channelActionConfig({
-      signal,
-      disableDuplicate: true,
-      params: { channelId },
-    })
-  )
-  return channelEndpointSupportSchema.parse(
-    requireServerSuccess(response.data).data
-  )
-}
-
-export async function countChatResponsesCoverage(
-  draft: ChatResponsesPolicyDraft,
-  signal?: AbortSignal
-): Promise<ChatResponsesCoverage> {
-  const response = await api.post<{ success: boolean; data: unknown }>(
-    '/api/channel/chat-responses-coverage',
-    draft,
-    channelActionConfig({ signal, disableDuplicate: true })
-  )
-  return chatResponsesCoverageSchema.parse(
-    requireServerSuccess(response.data).data
-  )
-}
-
-export async function getChannelCustomTools(
-  channelId: number,
-  signal: AbortSignal
-): Promise<CustomTools> {
-  try {
-    const { data } = await api.get<{ success: boolean; data: unknown }>(
-      `/api/channel/${channelId}/custom_tools`,
-      channelActionConfig({ signal, disableDuplicate: true })
-    )
-    return customToolsSchema.parse(requireServerSuccess(data).data)
-  } catch (error) {
-    throw new CustomToolRequestError(
-      error,
-      t('Failed to load tool configuration.')
-    )
-  }
-}
-
-export async function changeChannelCustomTool(
-  channelId: number,
-  change: CustomToolChange,
-  signal: AbortSignal
-): Promise<CustomToolStatus> {
-  const url = `/api/channel/${channelId}/custom_tools/${change.operation}`
-  const config = channelActionConfig({ signal, singleUseAuthorization: true })
-  try {
-    const response =
-      change.action === 'verify'
-        ? await api.post(`${url}/verify`, undefined, config)
-        : await api.put(
-            url,
-            change.action === 'save'
-              ? {
-                  enabled: true,
-                  path: change.path,
-                  ...(change.apiKey && { api_key: change.apiKey }),
-                }
-              : { enabled: false },
-            config
-          )
-    return customToolStatusSchema.parse(
-      requireServerSuccess(response.data).data
-    )
-  } catch (error) {
-    throw new CustomToolRequestError(
-      error,
-      change.action === 'verify'
-        ? t('Verification failed. Please try again.')
-        : t('Request failed')
-    )
-  }
-}
-
-export async function getChannelPriorityOrder(): Promise<PriorityOrder> {
-  const response = await api.get<{ success: boolean; data: PriorityOrder }>(
-    '/api/channel/priority/order',
-    { disableDuplicate: true }
-  )
-  return requireServerSuccess(response.data).data
-}
-
-export async function reorderChannelPriority(
-  move: PriorityMove
-): Promise<PriorityOrder> {
-  const response = await api.post<{ success: boolean; data: PriorityOrder }>(
-    '/api/channel/priority/reorder',
-    move
-  )
-  return requireServerSuccess(response.data).data
-}
-
-export async function getInferenceStatus(
-  channelId: number,
-  provider: 'vllm' | 'sglang',
-  signal?: AbortSignal
-): Promise<InferenceStatus> {
-  const response = await api.get<{ success: boolean; data: InferenceStatus }>(
-    `/api/channel/${channelId}/${provider}/status`,
-    { signal, disableDuplicate: true }
-  )
-  return requireServerSuccess(response.data).data
-}
-
-export type TaskPluginOption = {
-  sortPriority?: number
-  website?: string
-  key: string
-  name: string
-  description?: Record<string, string> | null
-  icon?: string
-  hasIcon?: boolean
-  baseUrl?: string
-  models: string[]
-  channelTypes?: number[] | null
-  upstreams?: string[] | null
-}
-
-export async function getTaskPluginOptions(): Promise<TaskPluginOption[]> {
-  const response = await api.get<{
-    success: boolean
-    data: TaskPluginOption[]
-  }>('/api/task_plugin_options')
-  return requireServerSuccess(response.data).data
-}
-
-export type CodexUsageResponse = {
-  success: boolean
-  message?: string
-  upstream_status?: number
-  data?: Record<string, unknown>
-}
-
-export type CodexResetCreditsResponse = CodexUsageResponse
-
-export type CodexUsageResetResponse = CodexUsageResponse
-
-export type AntigravityUsageBucket = {
-  bucket_id?: string
-  model_id?: string
-  display_name?: string
-  window?: string
-  description?: string
-  token_type?: string
-  remaining_fraction: number
-  reset_time?: string
-}
-
-export type AntigravityUsageGroup = {
-  display_name?: string
-  description?: string
-  buckets: AntigravityUsageBucket[]
-}
-
-export type AntigravityUsageResponse = {
-  success: boolean
-  message?: string
-  data?: {
-    groups: AntigravityUsageGroup[]
-    fetched_at?: number
-  }
-}
-
-export type MistralUsageBudget = {
-  scope: 'api' | 'vibe'
-  usage_percentage: number
-  remaining_ratio: number
-  limit_usd?: number
-  remaining_usd?: number
-  reset_at?: number
-}
-
-export type MistralUsageData = {
-  channel_name?: string
-  budgets: MistralUsageBudget[]
-  payg_enabled?: boolean
-  fetched_at?: number
-}
-
-export type MistralUsageResponse = {
-  success: boolean
-  message?: string
-  data?: MistralUsageData
-}
-
-export type CommandCodeUsageWindow = {
-  name: string
-  used_usd: number
-  cap_usd: number
-  reset_at?: number
-}
-
-export type CommandCodeUsageAccount = {
-  remaining_usd?: number
-  monthly_credits?: number
-  purchased_credits?: number
-  free_credits?: number
-  windows?: CommandCodeUsageWindow[]
-}
-
-export type CommandCodeUsageData = {
-  accounts: CommandCodeUsageAccount[]
-}
-
-export type CommandCodeUsageResponse = {
-  success: boolean
-  message?: string
-  data?: CommandCodeUsageData
-}
-
-export type CodexCredentialRefreshResponse = {
-  success: boolean
-  message?: string
-  data?: {
-    expires_at?: string
-    last_refresh?: string
-    account_id?: string
-    email?: string
-    channel_id?: number
-    channel_type?: number
-    channel_name?: string
-  }
-}
-
-export type AntigravityCredentialRefreshResponse = {
-  success: boolean
-  message?: string
-  data?: {
-    expires_at?: string
-    last_refresh?: string
-    project_id?: string
-    email?: string
-    channel_id?: number
-    channel_type?: number
-    channel_name?: string
-  }
-}
+export {
+  getChannelToolCapabilities,
+  getChannelEndpointSupport,
+  countChatResponsesCoverage,
+  getChannelCustomTools,
+  changeChannelCustomTool,
+  getChannelPriorityOrder,
+  reorderChannelPriority,
+  getInferenceStatus,
+  type TaskPluginOption,
+  getTaskPluginOptions,
+} from './channel-capabilities-api'
+export {
+  type CodexResetCreditsResponse,
+  type AntigravityUsageBucket,
+  type MistralUsageBudget,
+  type MistralUsageData,
+  type CommandCodeUsageWindow,
+  type CommandCodeUsageAccount,
+  refreshCodexCredential,
+  refreshAntigravityCredential,
+  getAntigravityUsage,
+  getMistralUsage,
+  getCommandCodeUsage,
+  getCodexUsage,
+  getCodexResetCredits,
+  resetCodexUsage,
+} from './channel-usage-api'
+export {
+  getMultiKeyStatus,
+  enableMultiKey,
+  disableMultiKey,
+  deleteMultiKey,
+  enableAllMultiKeys,
+  disableAllMultiKeys,
+  deleteDisabledMultiKeys,
+} from './channel-keys-api'
 
 // ============================================================================
 // Base Channel CRUD Operations
@@ -586,210 +332,6 @@ export async function getChannelKey(
 }
 
 // ============================================================================
-// Codex Channel Operations
-// ============================================================================
-
-export async function refreshCodexCredential(
-  channelId: number
-): Promise<CodexCredentialRefreshResponse> {
-  const res = await api.post(
-    `/api/channel/${channelId}/codex/refresh`,
-    {},
-    channelActionConfig()
-  )
-  return res.data
-}
-
-export async function refreshAntigravityCredential(
-  channelId: number
-): Promise<AntigravityCredentialRefreshResponse> {
-  const res = await api.post(
-    `/api/channel/${channelId}/antigravity/refresh`,
-    {},
-    channelActionConfig()
-  )
-  return res.data
-}
-
-export async function getAntigravityUsage(
-  channelId: number,
-  signal?: AbortSignal
-): Promise<AntigravityUsageResponse> {
-  const res = await api.get<AntigravityUsageResponse>(
-    `/api/channel/${channelId}/antigravity/usage`,
-    { signal, disableDuplicate: true, ...channelActionConfig() }
-  )
-  return res.data
-}
-
-export async function getMistralUsage(
-  channelId: number,
-  signal?: AbortSignal
-): Promise<MistralUsageResponse> {
-  const res = await api.get<MistralUsageResponse>(
-    `/api/channel/${channelId}/mistral/usage`,
-    { signal, disableDuplicate: true, ...channelActionConfig() }
-  )
-  return res.data
-}
-
-export async function getCommandCodeUsage(
-  channelId: number,
-  signal?: AbortSignal
-): Promise<CommandCodeUsageResponse> {
-  const res = await api.get<CommandCodeUsageResponse>(
-    `/api/channel/${channelId}/commandcode/usage`,
-    { signal, disableDuplicate: true, ...channelActionConfig() }
-  )
-  return res.data
-}
-
-export async function getCodexUsage(
-  channelId: number
-): Promise<CodexUsageResponse> {
-  const res = await api.get(
-    `/api/channel/${channelId}/codex/usage`,
-    channelActionConfig({ disableDuplicate: true })
-  )
-  return res.data
-}
-
-export async function getCodexResetCredits(
-  channelId: number
-): Promise<CodexResetCreditsResponse> {
-  const res = await api.get(
-    `/api/channel/${channelId}/codex/usage/reset-credits`,
-    channelActionConfig({ disableDuplicate: true })
-  )
-  return res.data
-}
-
-export async function resetCodexUsage(
-  channelId: number
-): Promise<CodexUsageResetResponse> {
-  const res = await api.post(
-    `/api/channel/${channelId}/codex/usage/reset`,
-    {},
-    channelActionConfig({ disableDuplicate: true })
-  )
-  return res.data
-}
-
-// ============================================================================
-// Multi-Key Management
-// ============================================================================
-
-/**
- * Manage multi-key channel operations
- */
-export async function manageMultiKeys(
-  params: MultiKeyManageParams
-): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
-  const res = await api.post(
-    '/api/channel/multi_key/manage',
-    params,
-    channelActionConfig()
-  )
-  return res.data
-}
-
-/**
- * Get key status for multi-key channel
- */
-export async function getMultiKeyStatus(
-  channelId: number,
-  page = 1,
-  pageSize = 50,
-  status?: number
-): Promise<MultiKeyStatusResponse> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'get_key_status',
-    page,
-    page_size: pageSize,
-    status,
-  }) as Promise<MultiKeyStatusResponse>
-}
-
-/**
- * Enable a specific key in multi-key channel
- */
-export async function enableMultiKey(
-  channelId: number,
-  keyIndex: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'enable_key',
-    key_index: keyIndex,
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Disable a specific key in multi-key channel
- */
-export async function disableMultiKey(
-  channelId: number,
-  keyIndex: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'disable_key',
-    key_index: keyIndex,
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Delete a specific key in multi-key channel
- */
-export async function deleteMultiKey(
-  channelId: number,
-  keyIndex: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'delete_key',
-    key_index: keyIndex,
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Enable all keys in multi-key channel
- */
-export async function enableAllMultiKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'enable_all_keys',
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Disable all keys in multi-key channel
- */
-export async function disableAllMultiKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'disable_all_keys',
-  }) as Promise<{ success: boolean; message?: string }>
-}
-
-/**
- * Delete all disabled keys in multi-key channel
- */
-export async function deleteDisabledMultiKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string; data?: number }> {
-  return manageMultiKeys({
-    channel_id: channelId,
-    action: 'delete_disabled_keys',
-  }) as Promise<{ success: boolean; message?: string; data?: number }>
-}
-
-// ============================================================================
 // Tag Operations
 // ============================================================================
 
@@ -925,20 +467,6 @@ export async function getEnabledModels(): Promise<{
   data?: string[]
 }> {
   const res = await api.get('/api/channel/models_enabled')
-  return res.data
-}
-
-// ============================================================================
-// Ollama Utilities
-// ============================================================================
-
-/**
- * Check Ollama version for a given channel
- */
-export async function getOllamaVersion(
-  channelId: number
-): Promise<{ success: boolean; message?: string; data?: { version: string } }> {
-  const res = await api.get(`/api/channel/ollama/version/${channelId}`)
   return res.data
 }
 

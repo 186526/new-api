@@ -1173,7 +1173,11 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, response.Body.Close())
 					assert.Equal(t, http.StatusOK, response.StatusCode)
-					assert.Contains(t, string(body), terminal)
+					// The SSE request uses OpenAI's default stored response. Its
+					// retrieval ID must route back to this same channel.
+					wrappedID := fmt.Sprintf(`"id":"response-%d-first"`, fixture.channel.Id)
+					assert.Contains(t, string(body), strings.Replace(events[0], `"id":"first"`, wrappedID, 1))
+					assert.Contains(t, string(body), strings.Replace(terminal, `"id":"first"`, wrappedID, 1))
 				} else {
 					require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"planner","model":"ws-billing","input":"hi","max_output_tokens":1}`)))
 					for _, expected := range events {

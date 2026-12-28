@@ -23,7 +23,7 @@ import * as ts from 'typescript'
 import { expect, it } from 'vitest'
 
 import { playgroundHookSamples } from '@/features/playground/lib/playground-hook-samples'
-import { hookTemplates } from '@/features/system-settings/models/hookjs-templates'
+import { hookTemplates } from '@/features/system-settings/hooks/hookjs-templates'
 
 import { createHookRegistry } from '../monaco-hook-types'
 

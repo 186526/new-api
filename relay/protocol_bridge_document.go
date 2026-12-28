@@ -30,7 +30,7 @@ func (w *bridgeResponseWriter) convertDocument(raw []byte) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return converted, true
+	return AttachAutoVerdict(w.c, converted), true
 }
 
 func decodeNativeResponse(native types.RelayFormat, raw []byte) (any, bool) {

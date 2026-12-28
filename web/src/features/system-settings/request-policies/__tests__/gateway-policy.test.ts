@@ -18,9 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
-import { gatewayExample, gatewayPolicy } from '../gateway-policy'
+import { gatewayDraft, gatewayExample, gatewayPolicy } from '../gateway-policy'
 
 describe('gateway policy document', () => {
+  it('preserves legacy replay documents without opting in to new fields', () => {
+    expect(gatewayDraft(undefined)).not.toContain('replay_capture')
+    expect(gatewayDraft(undefined)).not.toContain('health_ewma')
+    expect(gatewayPolicy.parse({ health_ewma: true }).health_ewma).toBe(true)
+    expect(gatewayPolicy.parse({ replay: true })).not.toHaveProperty(
+      'replay_capture'
+    )
+  })
+  it.each([true, false])('preserves explicit capture mode %s', (capture) => {
+    const policy = { replay: true, replay_capture: capture }
+    expect(gatewayPolicy.parse(policy)).toMatchObject(policy)
+  })
   it('accepts the template and applies the server defaults to a partial policy', () => {
     expect(gatewayPolicy.parse(gatewayExample)).toEqual(gatewayExample)
     expect(gatewayPolicy.parse({})).toMatchObject({
@@ -33,7 +45,12 @@ describe('gateway policy document', () => {
   })
   const example = gatewayExample.routes[0]
   it.each([
+    { rolling: [{ user_id: 3, group: 'x', quota: 10, window: '1h' }] },
+    { rolling: [{ group: 'x', quota: 10, window: '2d' }] },
+    { rolling: [{ token_id: 2, quota: 0, window: '24h' }] },
+    { health_ewma: 1 },
     { sample_percent: 101 },
+    { replay_capture: 'false' },
     { shadow_quota: 2147483648 },
     { intent_model: 'chat' },
     { unknown: true },

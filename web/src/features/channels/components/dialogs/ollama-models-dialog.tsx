@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw, Trash2, Download, Search } from 'lucide-react'
+import { Loader2, RefreshCw, Trash2, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -36,8 +36,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { getFreshAuthHeaders } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -58,6 +56,7 @@ import {
   type PullProgress,
 } from '../../lib/ollama-utils'
 import { useChannels } from '../channels-provider'
+import { OllamaPullControls } from './ollama-pull-controls'
 
 const CHANNEL_TYPE_OLLAMA = 4
 
@@ -394,56 +393,14 @@ export function OllamaModelsDialog({
       ) : (
         <div className='space-y-4 py-2 pr-1'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between'>
-            <div className='flex-1 space-y-2'>
-              <Label htmlFor='ollama-pull'>{t('Pull model')}</Label>
-              <div className='flex gap-2'>
-                <Input
-                  id='ollama-pull'
-                  placeholder={t('e.g. llama3.1:8b')}
-                  value={pullName}
-                  onChange={(e) => setPullName(e.target.value)}
-                  disabled={!channelId || isPulling}
-                />
-                <Button
-                  onClick={() => void pullModel()}
-                  disabled={!channelId || isPulling}
-                >
-                  {isPulling ? (
-                    <>
-                      <Loader2 className='mr-2 h-4 w-4 animate-spin' />
-                      {t('Pulling...')}
-                    </>
-                  ) : (
-                    <>
-                      <Download className='mr-2 h-4 w-4' />
-                      {t('Pull')}
-                    </>
-                  )}
-                </Button>
-              </div>
-              {pullProgress && (
-                <div className='space-y-2'>
-                  <div className='text-muted-foreground text-xs'>
-                    {t('Status:')} {String(pullProgress.status || '-')}
-                  </div>
-                  <Progress
-                    value={
-                      typeof pullProgress.completed === 'number' &&
-                      typeof pullProgress.total === 'number' &&
-                      pullProgress.total > 0
-                        ? Math.min(
-                            100,
-                            Math.round(
-                              (pullProgress.completed / pullProgress.total) *
-                                100
-                            )
-                          )
-                        : 0
-                    }
-                  />
-                </div>
-              )}
-            </div>
+            <OllamaPullControls
+              channelId={channelId}
+              pullName={pullName}
+              setPullName={setPullName}
+              isPulling={isPulling}
+              pullModel={pullModel}
+              pullProgress={pullProgress}
+            />
 
             <div className='flex gap-2'>
               <Button

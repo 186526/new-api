@@ -18,6 +18,7 @@ import (
 
 const (
 	maxLocalizedTextLocales       = 16
+	maxMetaNameRunes              = 128
 	maxMetaDescriptionRunes       = 512
 	maxUsageFieldDescriptionRunes = 256
 )
@@ -34,7 +35,14 @@ var localeTagPattern = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`)
 // docs/plugin-api/v1.schema.json to administrator uploads.
 func ValidateV1Meta(meta Meta) error {
 	meta = cloneMeta(meta)
-	return normalizeV1Meta(&meta)
+	if err := normalizeV1Meta(&meta); err != nil {
+		return err
+	}
+	// New manifests reserve the key even before the first route is added.
+	if len(meta.Routes) == 0 {
+		return validateRouteKey(meta.Key)
+	}
+	return nil
 }
 
 func normalizeV1Meta(meta *Meta) error {
@@ -90,6 +98,9 @@ func normalizeV1Meta(meta *Meta) error {
 	if meta.APIVersion != APIVersion1 {
 		return fmt.Errorf("unsupported plugin apiVersion %d", meta.APIVersion)
 	}
+	if err := validateLocalizedText(meta.NameI18n, "name", maxMetaNameRunes); err != nil {
+		return err
+	}
 	if strings.TrimSpace(meta.Name) == "" {
 		return fmt.Errorf("plugin meta name is required")
 	}
@@ -134,6 +145,11 @@ func normalizeV1Meta(meta *Meta) error {
 	}
 	if !ValidPluginKey(meta.Key) {
 		return fmt.Errorf("plugin meta key must match %s", pluginKeyPattern)
+	}
+	if len(meta.Routes) > 0 {
+		if err := validateRouteKey(meta.Key); err != nil {
+			return err
+		}
 	}
 	if !pluginVersionPattern.MatchString(meta.Version) {
 		return fmt.Errorf("plugin meta version must be semver")
@@ -448,4 +464,14 @@ func quotedJoin(items []string, sep string) string {
 		parts[index] = fmt.Sprintf("%q", item)
 	}
 	return strings.Join(parts, sep)
+}
+
+func validateRouteKey(key string) error {
+	for _, namespace := range reservedRouteNamespaces {
+		first, _, _ := strings.Cut(strings.TrimPrefix(namespace, "/"), "/")
+		if first == key {
+			return fmt.Errorf("plugin meta key %q is a reserved path segment", key)
+		}
+	}
+	return nil
 }

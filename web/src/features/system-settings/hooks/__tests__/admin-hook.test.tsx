@@ -140,14 +140,13 @@ it('links the root Admin menu to the Hook page', () => {
     adminItems?.find((item) => item.title === 'Gateway Hook')
   ).toMatchObject({ url: '/system-settings/hooks/scripts' })
   expect(
-    adminItems
-      ?.find((item) => item.title === 'System Settings')
-      ?.activeUrls?.includes('/system-settings/hooks/scripts')
-  ).toBe(true)
+    adminItems?.find((item) => item.title === 'System Settings')?.activeUrls
+  ).toEqual(['/system-settings'])
 })
 
 it('shows Hook scripts in the System Settings sidebar and removes the old model section', () => {
   expect(hookSettingsRegistry.getSectionNavItems(calls())).toEqual([
+    { title: 'User Hook', url: '/system-settings/hooks/user-hooks' },
     { title: 'Hook scripts', url: '/system-settings/hooks/scripts' },
   ])
   expect(modelSettingsRegistry.sectionIds).toContain('model-hook-settings')

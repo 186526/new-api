@@ -6,6 +6,7 @@ import (
 	"math"
 	"sync/atomic"
 
+	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/setting/config"
 )
 
@@ -14,6 +15,8 @@ type Setting struct {
 	SettleEnabled       bool    `json:"batch_settle_enabled"`
 	PollIntervalSeconds int     `json:"poll_interval_seconds"`
 	MaxTrackSeconds     int     `json:"max_track_seconds"`
+	PricingVersion      int     `json:"pricing_version"`
+	FallbackUSD         float64 `json:"fallback_usd"`
 	PrechargePerRequest float64 `json:"precharge_per_request"`
 }
 
@@ -24,7 +27,8 @@ var defaultSetting = Setting{
 	SettleEnabled:       true,
 	PollIntervalSeconds: 60,
 	MaxTrackSeconds:     86400,
-	PrechargePerRequest: 0.002,
+	PrechargePerRequest: -1,
+	FallbackUSD:         0.002,
 }
 
 var setting = defaultSetting
@@ -52,5 +56,17 @@ func UpdateAndSync() {
 	if next.PrechargePerRequest < 0 || math.IsNaN(next.PrechargePerRequest) || math.IsInf(next.PrechargePerRequest, 0) {
 		next.PrechargePerRequest = defaultSetting.PrechargePerRequest
 	}
+	if next.FallbackUSD < 0 || math.IsInf(next.FallbackUSD, 0) || math.IsNaN(next.FallbackUSD) {
+		next.FallbackUSD = defaultSetting.FallbackUSD
+	}
 	active.Store(next)
+}
+
+// Version zero distinguishes an explicitly persisted legacy value (including zero)
+// from an installation that never configured the old internal quota field.
+func (policy Setting) FallbackQuota() (int, error) {
+	if policy.PricingVersion != 2 && policy.PrechargePerRequest >= 0 {
+		return common.QuotaFromFloatStrict(policy.PrechargePerRequest)
+	}
+	return common.QuotaFromFloatStrict(policy.FallbackUSD * common.QuotaPerUnit)
 }

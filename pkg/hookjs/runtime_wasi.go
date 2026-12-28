@@ -37,11 +37,10 @@ func init() {
 }
 
 type wasiRuntimeFactory struct {
-	runtime          wazero.Runtime
-	compiled         wazero.CompiledModule
-	compilationCache wazero.CompilationCache
-	compileOnly      bool
-	scriptName       string
+	runtime     wazero.Runtime
+	compiled    wazero.CompiledModule
+	compileOnly bool
+	scriptName  string
 	// utilities answers globalThis.__newapiUtil. A user script's factory
 	// answers only the hash and base64 functions.
 	utilities hostUtility
@@ -51,6 +50,7 @@ type wasiRuntimeFactory struct {
 }
 
 type wasiRuntimeLoader struct {
+	cache       wazero.CompilationCache
 	mu          sync.Mutex
 	runtime     *wasiRuntimeFactory
 	userRuntime *wasiRuntimeFactory
@@ -62,7 +62,7 @@ func bundledWASIRuntime(ctx context.Context) (*runtimeBundle, error) {
 	if len(quickjsWASM) == 0 {
 		return nil, ErrRuntimeNotBundled
 	}
-	return &runtimeBundle{factory: func() (runnerFactory, error) {
+	return &runtimeBundle{factory: func(ctx context.Context) (runnerFactory, error) {
 		return globalWASIFactory(ctx, DefaultMemoryLimitPages)
 	}}, nil
 }
@@ -75,7 +75,7 @@ func bundledWASIUserRuntime(ctx context.Context) (*runtimeBundle, error) {
 	if len(quickjsWASM) == 0 {
 		return nil, ErrRuntimeNotBundled
 	}
-	return &runtimeBundle{factory: func() (runnerFactory, error) {
+	return &runtimeBundle{factory: func(ctx context.Context) (runnerFactory, error) {
 		return globalWASIFactory(ctx, UserQuickJSMemoryPages)
 	}}, nil
 }
@@ -85,38 +85,46 @@ func bundledWASIUserRuntime(ctx context.Context) (*runtimeBundle, error) {
 func globalWASIFactory(ctx context.Context, memoryPages uint32) (runnerFactory, error) {
 	wasiLoader.mu.Lock()
 	defer wasiLoader.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	target := &wasiLoader.runtime
 	if memoryPages == UserQuickJSMemoryPages {
-		if wasiLoader.userRuntime != nil {
-			return wasiLoader.userRuntime, nil
-		}
-		factory, err := newWASIRuntimeFactory(ctx, memoryPages)
+		target = &wasiLoader.userRuntime
+	}
+	if *target == nil {
+		factory, err := wasiLoader.compile(ctx, memoryPages, quickjsWASM)
 		if err != nil {
 			return nil, err
 		}
-		wasiLoader.userRuntime = factory
-		return factory, nil
+		*target = factory
 	}
-	if wasiLoader.runtime != nil {
-		return wasiLoader.runtime, nil
-	}
-	factory, err := newWASIRuntimeFactory(ctx, memoryPages)
-	if err != nil {
-		return nil, err
-	}
-	wasiLoader.runtime = factory
-	return factory, nil
+	return *target, nil
 }
 
-func newWASIRuntimeFactory(ctx context.Context, memoryPages uint32) (*wasiRuntimeFactory, error) {
-	cache, ok := processCompilationCache.(wazero.CompilationCache)
-	if !ok {
+// compile runs under the loader lock. A failed second runtime must leave
+// the other runtime's compilation cache open.
+func (loader *wasiRuntimeLoader) compile(ctx context.Context, memoryPages uint32, wasm []byte) (*wasiRuntimeFactory, error) {
+	cache := loader.cache
+	if cache == nil {
 		cache = wazero.NewCompilationCache()
-		processCompilationCache = cache
 	}
 	runtime := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
 		WithCompilationCache(cache).
 		WithMemoryLimitPages(memoryPages).
 		WithCloseOnContextDone(true))
+	ready := false
+	defer func() {
+		if ready {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), instanceCloseTimeout)
+		defer cancel()
+		_ = runtime.Close(cleanup)
+		if loader.cache == nil {
+			_ = cache.Close(cleanup)
+		}
+	}()
 	// The bridge exposes bounded utilities, with permissions from the caller.
 	if _, err := runtime.NewHostModuleBuilder("env").
 		NewFunctionBuilder().
@@ -124,22 +132,21 @@ func newWASIRuntimeFactory(ctx context.Context, memoryPages uint32) (*wasiRuntim
 		Export("emscripten_notify_memory_growth").
 		NewFunctionBuilder().WithFunc(callUtility).Export("hook_utility").
 		Instantiate(ctx); err != nil {
-		_ = runtime.Close(ctx)
-		_ = cache.Close(ctx)
 		return nil, fmt.Errorf("instantiate env host module: %w", err)
 	}
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, runtime); err != nil {
-		_ = runtime.Close(ctx)
-		_ = cache.Close(ctx)
 		return nil, fmt.Errorf("instantiate wasi: %w", err)
 	}
-	compiled, err := runtime.CompileModule(ctx, quickjsWASM)
+	compiled, err := runtime.CompileModule(ctx, wasm)
 	if err != nil {
-		_ = runtime.Close(ctx)
-		_ = cache.Close(ctx)
 		return nil, fmt.Errorf("compile quickjs: %w", err)
 	}
-	return &wasiRuntimeFactory{runtime: runtime, compiled: compiled, compilationCache: cache}, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	loader.cache = cache
+	ready = true
+	return &wasiRuntimeFactory{runtime: runtime, compiled: compiled}, nil
 }
 
 func (f *wasiRuntimeFactory) withCompileOnly(compileOnly bool) runnerFactory {
@@ -570,7 +577,11 @@ func (r *wasiRuntime) close(ctx context.Context) error {
 	if r == nil || r.module == nil {
 		return nil
 	}
-	r.mu.Lock()
+	if !r.mu.TryLock() {
+		// A canceled Run can still be unwinding. Closing wazero interrupts it
+		// without concurrently invoking the guest destructor.
+		return r.module.Close(ctx)
+	}
 	defer r.mu.Unlock()
 	if destroy := r.module.ExportedFunction("qjs_destroy"); destroy != nil {
 		_, _ = destroy.Call(ctx)

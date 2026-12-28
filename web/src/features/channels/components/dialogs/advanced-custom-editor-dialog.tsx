@@ -35,8 +35,6 @@ import {
 } from './advanced-custom'
 import type { AdvancedCustomEditorDialogProps } from './advanced-custom/types'
 
-export { RouteModeBadges } from './advanced-custom'
-
 export function AdvancedCustomEditorDialog(
   props: AdvancedCustomEditorDialogProps
 ) {

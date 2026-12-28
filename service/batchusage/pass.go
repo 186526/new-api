@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -28,56 +30,77 @@ type HeaderResult = InputHeader
 // read. One damaged record is skipped: it must not void the settlement of the
 // rest.
 func ReadOutput(reader io.Reader) ([]Line, error) {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 8<<20)
 	var lines []Line
-	for scanner.Scan() {
+	err := VisitOutput(reader, 0, func(line Line) error {
+		lines = append(lines, line)
+		return nil
+	})
+	return lines, err
+}
+
+var ErrOutputRead = errors.New("read batch output")
+
+// A positive request count identifies a validated input. In that case each
+// result needs a unique ID, and a damaged line invalidates the whole charge.
+func VisitOutput(reader io.Reader, requestCount int, visit func(Line) error) error {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 64<<10), maxLineBytes)
+	seen := make(map[string]bool)
+	for index := 1; scanner.Scan(); index++ {
 		raw := bytes.TrimSpace(scanner.Bytes())
 		if len(raw) == 0 {
 			continue
 		}
-		var record struct {
-			CustomID string `json:"custom_id"`
-			Response struct {
-				StatusCode int             `json:"status_code"`
-				Body       json.RawMessage `json:"body"`
-			} `json:"response"`
-			Error json.RawMessage `json:"error"`
+		line, err := decodeOutputLine(raw)
+		if requestCount > 0 {
+			if err != nil || len(seen) >= requestCount || len(line.CustomID) > 512 || strings.TrimSpace(line.CustomID) == "" ||
+				seen[line.CustomID] || !line.Error && (line.StatusCode < 200 || line.StatusCode >= 300) {
+				return fmt.Errorf("unreliable batch output at line %d", index)
+			}
+			seen[line.CustomID] = true
 		}
-		if err := json.Unmarshal(raw, &record); err != nil {
+		if err != nil {
 			continue
 		}
-		line := Line{CustomID: record.CustomID, StatusCode: record.Response.StatusCode}
-		if len(record.Error) > 0 && string(record.Error) != "null" {
-			line.Error = true
+		if err := visit(line); err != nil {
+			return err
 		}
-		if len(record.Response.Body) > 0 {
-			var body struct {
-				Model string          `json:"model"`
-				Usage json.RawMessage `json:"usage"`
-			}
-			if json.Unmarshal(record.Response.Body, &body) == nil {
-				line.Model = body.Model
-				line.Usage = body.Usage
-			}
-			if record.Response.StatusCode >= 400 {
-				line.Error = true
-			}
-		}
-		lines = append(lines, line)
 	}
 	if err := scanner.Err(); err != nil {
-		return lines, err
+		return fmt.Errorf("%w: %w", ErrOutputRead, err)
 	}
-	return lines, nil
+	return nil
+}
+
+func decodeOutputLine(raw []byte) (Line, error) {
+	var record struct {
+		CustomID string `json:"custom_id"`
+		Response struct {
+			StatusCode int `json:"status_code"`
+			Body       struct {
+				Model string          `json:"model"`
+				Usage json.RawMessage `json:"usage"`
+			} `json:"body"`
+		} `json:"response"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return Line{}, err
+	}
+	return Line{
+		CustomID: record.CustomID, StatusCode: record.Response.StatusCode,
+		Model: record.Response.Body.Model, Usage: record.Response.Body.Usage,
+		Error: record.Response.StatusCode >= 400 || len(record.Error) > 0 && string(record.Error) != "null",
+	}, nil
 }
 
 // InputHeader names the models and endpoint found in a batch input file. A
 // batch normally uses one endpoint; the first one present is reported.
 type InputHeader struct {
-	Models       []string `json:"models"`
-	Endpoint     string   `json:"endpoint"`
-	RequestCount int      `json:"request_count"`
+	Counts       map[string]int `json:"counts,omitempty"`
+	Models       []string       `json:"models"`
+	Endpoint     string         `json:"endpoint"`
+	RequestCount int            `json:"request_count"`
 }
 
 // Header reads at most the first MiB of a batch input file so submission can

@@ -91,3 +91,16 @@ func normalizeOrder(values []string) []string {
 	}
 	return sorted
 }
+
+func TestLearnUpstreamParamRefusalExactPaths(t *testing.T) {
+	for _, path := range []string{"tools[].function.strict", "tools[12].function.strict", "tools.0.function.strict", "strict"} {
+		message := "unsupported parameter '" + path + "'"
+		require.Equal(t, []string{"tools[].function.strict"}, LearnUpstreamParamRefusalFor(9000005, "exact", 400, []byte(message)), path)
+	}
+	for _, path := range []string{"unstrict", "payload.strict", "x.tools[0].function.strict", "tools[-1].function.strict", "temperature2", "top_p-invalid", "response_format.other", "tools[0].function.strict.more"} {
+		message := "unsupported parameter '" + path + "'"
+		require.Empty(t, LearnUpstreamParamRefusalFor(9000005, "exact", 400, []byte(message)), path)
+	}
+	require.Equal(t, []string{"reasoning.effort"}, LearnUpstreamParamRefusalFor(9000005, "exact", 400, []byte("unknown field 'effort'")))
+	require.Equal(t, []string{"top_p"}, LearnUpstreamParamRefusalFor(9000005, "exact", 400, []byte("unsupported parameter 'top_p'; unknown parameter 'top_p'")))
+}

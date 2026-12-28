@@ -250,7 +250,9 @@ describe('EndpointTable', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     const list = screen.getByRole('list')
     expect(list).toHaveAttribute('aria-labelledby', 'chat-heading')
-    expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(list).getAllByRole('listitem')).toHaveLength(
+      rowsOf('openai-chat').length
+    )
 
     const card = within(list).getAllByRole('listitem')[0]
     const labels = within(card)

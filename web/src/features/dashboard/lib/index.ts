@@ -26,12 +26,7 @@ export {
   saveChartPreferences,
   buildDefaultDashboardFilters,
 } from './filters'
-export {
-  getLatencyColorClass,
-  testUrlLatency,
-  openExternalSpeedTest,
-  getDefaultPingStatus,
-} from './api-info'
+
 export { processChartData, processUserChartData } from './charts'
 export {
   buildDashboardFlowData,

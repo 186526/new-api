@@ -14,6 +14,7 @@ import (
 	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/pkg/hookjs"
+	"github.com/186526/new-api/pkg/telemetry"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/setting/model_setting"
 	"github.com/186526/new-api/setting/safeguard_setting"
@@ -221,7 +222,7 @@ func boundUserScope(c *gin.Context) hookjs.Scope {
 	// current source before the request continues.
 	registry := hookjs.ProcessUserRegistry()
 	if !registry.Holds(hook.Id, hook.Script) {
-		ctx, cancel := context.WithTimeout(context.Background(), hookCallTimeout)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), hookCallTimeout)
 		defer cancel()
 		if err := registry.Install(ctx, hook.Id, hook.Name, hook.Script); err != nil {
 			common.SysError(fmt.Sprintf("gateway hook: user script %d not loaded: %s", hook.Id, err.Error()))
@@ -278,6 +279,7 @@ func responseChainOf(chain []hookScope) []hookScope {
 // administrator's rules judge its rewrite, and answers the rejection or the
 // synthetic body to write. It stops at the first answer.
 func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs.SyntheticRespond) {
+	defer telemetry.Step(c, "hook.request")()
 	transport := transportOf(c)
 	var body []byte
 	if transport != nil {

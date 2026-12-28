@@ -32,8 +32,8 @@ import {
 import { SettingsForm } from '../../components/settings-form-layout'
 import { SettingsPageFormActions } from '../../components/settings-page-context'
 import { SettingsSection } from '../../components/settings-section'
-import { HookJSEditor } from '../../models/hookjs-editor'
 import type { UpdateOptionResponse } from '../../types'
+import { HookJSEditor } from '../hookjs-editor'
 
 export type AdminHookScriptsDefaults = {
   'global.hookjs': string
