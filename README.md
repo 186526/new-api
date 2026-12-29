@@ -254,6 +254,8 @@ Pin an image version from [Releases](https://github.com/QuantumNous/new-api/rele
 
 Super administrators can enable [User Hook](docs/gateway-hooks.md) under **Console → Admin → Gateway Hook**. Select the allowed groups before saving. An empty list allows every group. **Hook scripts** opens the global script editor.
 
+Use **Full screen** in the editor to work on a script without losing your selection or undo history. Start with `request.on({ family: 'conversation' }).addHook(it => { it.temperature = 0.2 })` for conversation-specific suggestions. Legacy entry functions such as `requestHook` remain supported and are marked deprecated in the editor and downloadable declarations.
+
 Open **User Hook → New script** to edit and test a draft before saving. Bind the saved script to an API key to use it.
 
 In Playground → Chat, select a model and group, then open **Model fingerprint** in the lower-left toolbar for a free estimate. **Start** runs three billed requests on the server, concurrently by default. Choose Chat Completions, Responses, Messages or Gemini, and optionally send the challenges as images. The separate tokenizer probe adds up to 22 billed text calls. Stopping may still incur charges for dispatched requests. See [Dubias setup, limits and migration](docs/playground-dubias.md). Rankings only compare models in the reference bank.

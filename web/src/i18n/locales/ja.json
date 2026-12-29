@@ -9145,6 +9145,8 @@
     "Tokenizer matches": "トークナイザーが一致",
     "Tokenizer probe": "トークナイザー検査",
     "Unconfirmed": "確定前の金額",
-    "{{value}} valid numbers": "有効な数値 {{value}} 個"
+    "{{value}} valid numbers": "有効な数値 {{value}} 個",
+    "Full screen": "フルスクリーン",
+    "Exit full screen": "フルスクリーンを終了"
   }
 }

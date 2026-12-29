@@ -9150,6 +9150,8 @@
     "Tokenizer matches": "Tokenizer matches",
     "Tokenizer probe": "Tokenizer probe",
     "Unconfirmed": "Unconfirmed",
-    "{{value}} valid numbers": "{{value}} valid numbers"
+    "{{value}} valid numbers": "{{value}} valid numbers",
+    "Full screen": "Full screen",
+    "Exit full screen": "Exit full screen"
   }
 }

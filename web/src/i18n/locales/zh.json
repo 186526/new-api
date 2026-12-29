@@ -9145,6 +9145,8 @@
     "Tokenizer matches": "分词器匹配",
     "Tokenizer probe": "分词器探测",
     "Unconfirmed": "未确认",
-    "{{value}} valid numbers": "{{value}} 个有效数字"
+    "{{value}} valid numbers": "{{value}} 个有效数字",
+    "Full screen": "全屏编辑",
+    "Exit full screen": "退出全屏"
   }
 }

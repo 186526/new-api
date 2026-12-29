@@ -85,6 +85,33 @@ it('calls onChange when the user types', async () => {
   expect(editor).toHaveValue('function hook() {}\n')
 })
 
+it('keeps the same editable field and consumes Escape before the surrounding form', async () => {
+  const user = userEvent.setup()
+  const onEscape = vi.fn()
+  render(
+    <div
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onEscape()
+      }}
+    >
+      <EditableHarness onChange={vi.fn()} />
+    </div>
+  )
+  const input = screen.getByRole('textbox')
+  const expand = screen.getByRole('button', { name: 'Full screen' })
+  expect(expand).toHaveAttribute('type', 'button')
+  await user.click(expand)
+  expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeVisible()
+  await user.type(input, ' // changed')
+  await user.keyboard('{Escape}')
+  expect(onEscape).not.toHaveBeenCalled()
+  expect(screen.getByRole('textbox')).toBe(input)
+  expect(input).toHaveValue('function hook() {} // changed')
+  expect(screen.getByRole('button', { name: 'Full screen' })).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(onEscape).toHaveBeenCalledOnce()
+})
+
 it('keeps a read-only editor unchanged when the user types', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
@@ -103,6 +130,29 @@ it('keeps a read-only editor unchanged when the user types', async () => {
 
   expect(onChange).not.toHaveBeenCalled()
   expect(editor).toHaveValue('const source = true')
+})
+
+it('cycles keyboard focus inside the expanded editor until Escape', async () => {
+  const user = userEvent.setup()
+  render(
+    <>
+      <input aria-label='Before' />
+      <EditableHarness onChange={vi.fn()} />
+      <input aria-label='After' />
+    </>
+  )
+  await user.click(screen.getByRole('button', { name: 'Full screen' }))
+  const exit = screen.getByRole('button', { name: 'Exit full screen' })
+  const script = screen.getByRole('textbox', { name: 'Hook script' })
+  exit.focus()
+  await user.tab({ shift: true })
+  expect(script).toHaveFocus()
+  await user.tab()
+  expect(exit).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(script).toHaveFocus()
+  await user.tab()
+  expect(screen.getByLabelText('After')).toHaveFocus()
 })
 
 it('ignores a synthetic change event when the editor is read-only', () => {

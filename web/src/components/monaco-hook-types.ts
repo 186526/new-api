@@ -33,7 +33,7 @@ const entryTypes = new Map([
 // implementation. Attach @type to the language service's parse tree only,
 // keeping source offsets, undo history and the submitted script unchanged.
 function typeEntries(ts: typeof TS, file: TS.SourceFile): TS.SourceFile {
-  if (!file.fileName.endsWith('.js')) return file
+  if (file.isDeclarationFile) return file
   for (const statement of file.statements) {
     if (!ts.isFunctionDeclaration(statement) || !statement.name) continue
     const type = entryTypes.get(statement.name.text)
@@ -55,6 +55,7 @@ function typeEntries(ts: typeof TS, file: TS.SourceFile): TS.SourceFile {
       ts.setTextRange(modifiers, statement.modifiers ?? exported)
       Object.assign(statement, { modifiers })
     }
+    if (!file.fileName.endsWith('.js')) continue
     const node: DocumentNode = statement
     if (
       node.jsDoc?.some((doc) =>
@@ -80,7 +81,7 @@ function typeEntries(ts: typeof TS, file: TS.SourceFile): TS.SourceFile {
   return file
 }
 
-export function createHookRegistry(ts: typeof TS): TS.DocumentRegistry {
+function createHookRegistry(ts: typeof TS): TS.DocumentRegistry {
   const registry = ts.createDocumentRegistry()
   return {
     ...registry,
@@ -89,4 +90,50 @@ export function createHookRegistry(ts: typeof TS): TS.DocumentRegistry {
     updateDocumentWithKey: (...args) =>
       typeEntries(ts, registry.updateDocumentWithKey(...args)),
   }
+}
+
+// A script's own function shadows the ambient declaration. Reuse the active
+// scope's JSDoc so Monaco can mark the declaration itself, not just calls.
+export function createHookLanguageService(
+  ts: typeof TS,
+  host: TS.LanguageServiceHost
+): TS.LanguageService {
+  const service = ts.createLanguageService(host, createHookRegistry(ts))
+  const suggestions = service.getSuggestionDiagnostics.bind(service)
+  service.getSuggestionDiagnostics = (name) => {
+    const diagnostics = [...suggestions(name)]
+    const program = service.getProgram()
+    const file = program?.getSourceFile(name)
+    if (!file || file.isDeclarationFile || !program) return diagnostics
+    const declarations = program
+      .getSourceFiles()
+      .find((source) =>
+        /(?:^|\/)types\.(?:global|user)\.d\.ts$/.test(source.fileName)
+      )
+    if (!declarations) return diagnostics
+    for (const entry of file.statements) {
+      if (!ts.isFunctionDeclaration(entry) || !entry.name || !entry.body) {
+        continue
+      }
+      const symbol = entry.name.text
+      if (!entryTypes.has(symbol)) continue
+      const signature = declarations.statements.find(
+        (statement) =>
+          ts.isFunctionDeclaration(statement) && statement.name?.text === symbol
+      )
+      const tag = signature && ts.getJSDocDeprecatedTag(signature)
+      if (!tag) continue
+      diagnostics.push({
+        category: ts.DiagnosticCategory.Suggestion,
+        code: 6385,
+        file,
+        start: entry.name.getStart(file),
+        length: entry.name.getWidth(file),
+        reportsDeprecated: true,
+        messageText: `${symbol} is deprecated. ${ts.getTextOfJSDocComment(tag.comment) ?? ''}`,
+      })
+    }
+    return diagnostics
+  }
+  return service
 }

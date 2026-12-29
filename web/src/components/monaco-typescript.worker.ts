@@ -20,7 +20,7 @@ import { initialize } from 'monaco-editor/internal/common/initialize.js'
 import { typescript } from 'monaco-editor/languages/features/typescript/lib/typescriptServices.js'
 import { TypeScriptWorker } from 'monaco-editor/languages/features/typescript/tsWorker.js'
 
-import { createHookRegistry } from './monaco-hook-types'
+import { createHookLanguageService } from './monaco-hook-types'
 
 function scopeOf(file: unknown): string {
   if (typeof file !== 'string') return ''
@@ -38,10 +38,7 @@ class ScriptWorker extends TypeScriptWorker {
     super(context, data)
     if (scope) {
       this._languageService.dispose()
-      this._languageService = typescript.createLanguageService(
-        this,
-        createHookRegistry(typescript)
-      )
+      this._languageService = createHookLanguageService(typescript, this)
     }
   }
 

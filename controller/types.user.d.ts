@@ -214,15 +214,15 @@ type ScriptHookResult =
   | RedactHookResult
 declare var __hookInput: ScriptHookInput
 
-/** Run before channel selection. */
+/** @deprecated Use request.on().addHook((it, ctx) => { ... }) before channel selection. */
 declare function requestHook(input: RequestHookInput): RequestHookResult
-/** Use input.kind === 'observe' to inspect a completed stream. */
+/** @deprecated Use response.on().addHook(...) for replies and stream.on().addHook(...) for completed streams. */
 declare function responseHook(
   input: ResponseHookInput | ObserveInput
 ): ResponseHookResult | ObserveResult
-/** Identify spans to mask before forwarding. */
+/** @deprecated Use redaction.on().addHook(...) to identify spans to mask. */
 declare function redactHook(input: RedactHookInput): RedactHookResult
-/** Fallback when the current phase has no dedicated function. */
+/** @deprecated Register each event explicitly with on().addHook(...). */
 declare function hook(input: ScriptHookInput): ScriptHookResult
 
 type RequestHook = (input: RequestHookInput) => RequestHookResult
@@ -233,8 +233,11 @@ type RedactHook = (input: RedactHookInput) => RedactHookResult
 type Hook = (input: ScriptHookInput) => ScriptHookResult
 
 interface SessionUsage {
+  /** Completed requests in this session. */
   requests: number
+  /** Net settled cost in gateway quota units. */
   quota: number
+  /** Net settled cost in US dollars. */
   costUsd: number
   inputTokens: number
   outputTokens: number
@@ -244,10 +247,12 @@ interface SessionUsage {
 }
 
 interface HookTools {
+  /** Search the web when the request policy permits it. */
   search(args: {
     query: string
     count?: number
   }): Promise<{ results: { title: string; url: string; snippet: string }[] }>
+  /** Fetch a page or continue from a previous result's next_offset. */
   fetch(args: {
     url: string
     offset?: number
@@ -262,6 +267,7 @@ interface HookTools {
     total_chars?: number
     next_offset?: number | null
   }>
+  /** Check proposed tool calls against the current safety policy. */
   safeguard(args: {
     tool_uses: Array<{
       id?: string
@@ -349,9 +355,13 @@ type GatewayProtocol =
   | 'mcp'
   | 'safeguard'
 interface HookRoute {
+  /** Request family. Match this in on() to complete the corresponding draft fields. */
   readonly family: HookFamily
+  /** Operation within the family. */
   readonly operation: string
+  /** Wire protocol of the incoming request. */
   readonly protocol: GatewayProtocol
+  /** Model name. Changes are subject to gateway permissions. */
   model?: string
 }
 type GatewayRequest = {
@@ -361,32 +371,43 @@ type GatewayRequest = {
   } & FamilyBodies[F]
 }[HookFamily]
 interface HookContext {
+  /** Immutable request metadata, including the group and route. */
   readonly request: Readonly<Omit<HookInfo, 'protocol'> & HookRoute>
+  /** JSON state shared by this request's handlers, up to 64 KiB. */
   readonly state: Record<string, unknown>
+  /** Settled usage when the gateway can identify the session. */
   readonly session?: { readonly usage: Readonly<SessionUsage> }
 }
 type RequestContext = HookContext & { readonly tools: HookTools }
 type RuleResult<T> = void | string | number | boolean | T
 type Awaitable<T> = T | Promise<T>
-type NarrowDraft<D, M> = M extends { family: infer F } ? D & { family: F } : D
+type RulePredicate<D, C> = (it: Readonly<D>, ctx: C) => Awaitable<boolean>
+type RuleHandler<D, C, R> = (it: D, ctx: C) => Awaitable<RuleResult<R>>
 interface RuleChain<D, C, R, Base> {
-  where(
-    test: (it: Readonly<D>, ctx: C) => Awaitable<boolean>
-  ): RuleChain<D, C, R, Base>
-  addHook(
-    handler: (it: D, ctx: C) => Awaitable<RuleResult<R>>
-  ): RuleEvent<Base, C, R>
+  /** Run the handler only when all predicates return true. The draft is read-only here. */
+  where(test: RulePredicate<D, C>): RuleChain<D, C, R, Base>
+  /** Register a sync or async handler. Return an action or edit the event draft in place. */
+  addHook(handler: RuleHandler<D, C, R>): RuleEvent<Base, C, R>
 }
 interface RuleEvent<D, C, R> {
-  on<const M extends Partial<D> = {}>(
-    match?: M
-  ): RuleChain<NarrowDraft<D, M>, C, R, D>
+  /** Match a request family to narrow the draft in both where() and addHook(). */
+  on<const F extends (D extends { family: infer Family } ? Family : never)>(
+    match: Partial<D> & { family: F }
+  ): RuleChain<D & { family: F }, C, R, D>
+  /** Match fields by strict equality. Omit the filter to handle every event. */
+  on(match?: Partial<D>): RuleChain<D, C, R, D>
 }
+/**
+ * Handle incoming requests before channel selection.
+ * @example
+ * request.on({ family: 'conversation' }).addHook(it => { it.temperature = 0.2 })
+ */
 declare const request: RuleEvent<
   GatewayRequest,
   RequestContext,
   RequestHookResult
 >
+/** Inspect or rewrite a non-streaming response. */
 declare const response: RuleEvent<
   HookRoute & {
     readonly messages?: readonly Readonly<HookMessage>[]
@@ -397,6 +418,7 @@ declare const response: RuleEvent<
   HookContext,
   ResponseHookResult
 >
+/** Observe the final stream state. Use stream.frame for individual frames. */
 declare const stream: RuleEvent<
   HookRoute & ObserveTerminal,
   HookContext,
@@ -416,6 +438,7 @@ declare const stream: RuleEvent<
     void
   >
 }
+/** Mark sensitive spans using UTF-16 offsets within each input item. */
 declare const redaction: RuleEvent<
   { items: RedactItem[]; matches: RedactMatch[] },
   HookContext,

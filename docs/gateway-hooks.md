@@ -31,6 +31,20 @@
 
 ## 注册规则与事件
 
+在编辑器右上角点击 **全屏编辑**，按 `Esc` 或点击 **退出全屏** 返回原位置。菜单或补全列表打开时，第一次按 `Esc` 会先关掉列表。切换时保留草稿、选区和撤销记录。
+
+输入 `request.on({` 后按 `Ctrl+Space` 查看匹配字段。指定 `family: 'conversation'` 后，`where` 和 `addHook` 中的 `it.` 会提示 `messages`、`temperature` 等对话字段。省略筛选条件时，`it.` 只提示所有请求共有的字段。可以先判断 `it.family` 再访问具体字段。
+
+旧版顶层函数仍可执行。编辑器和下载的声明文件会标记弃用。迁移时使用事件回调的 `it` 访问草稿，使用 `ctx.request` 读取请求信息。回调参数与旧函数的 `input` 结构不同。
+
+| 旧入口 | 注册事件 |
+| --- | --- |
+| `requestHook` | `request.on().addHook(...)` |
+| `responseHook` | 非流式响应使用 `response.on().addHook(...)`，流式终态使用 `stream.on().addHook(...)` |
+| `redactHook` | `redaction.on().addHook(...)` |
+| `upstreamRequestHook`、`upstreamErrorHook` | 管理员分别使用 `upstream.request.on().addHook(...)`、`upstream.error.on().addHook(...)` |
+| `hook` | 根据实际处理的事件分别注册回调 |
+
 脚本顶层用 `request.on()` 注册匹配条件，用 `where()` 添加条件，用 `addHook()` 注册同步或异步处理函数。每个事件按注册顺序运行，每条规则最多运行一次。
 
 ```ts

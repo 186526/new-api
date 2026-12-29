@@ -9145,6 +9145,8 @@
     "Tokenizer matches": "Bộ tách token khớp",
     "Tokenizer probe": "Kiểm tra bộ tách token",
     "Unconfirmed": "Chưa xác nhận",
-    "{{value}} valid numbers": "{{value}} số hợp lệ"
+    "{{value}} valid numbers": "{{value}} số hợp lệ",
+    "Full screen": "Toàn màn hình",
+    "Exit full screen": "Thoát toàn màn hình"
   }
 }

@@ -9149,6 +9149,8 @@
     "Tokenizer matches": "Tokeniseur correspondant",
     "Tokenizer probe": "Test du tokeniseur",
     "Unconfirmed": "Non confirmé",
-    "{{value}} valid numbers": "{{value}} nombres valides"
+    "{{value}} valid numbers": "{{value}} nombres valides",
+    "Full screen": "Plein écran",
+    "Exit full screen": "Quitter le plein écran"
   }
 }

@@ -143,6 +143,8 @@ function createEditor(host: HTMLElement, props: MonacoEditorProps) {
     wordWrap: props.language === 'json' ? 'off' : 'on',
     editContext: props.language === 'json' ? false : undefined,
     placeholder: props.placeholder,
+    // The bundled menu styles live in the document, outside Monaco's shadow root.
+    useShadowDOM: false,
     fixedOverflowWidgets: true,
     wordBasedSuggestions: props.hookScope ? 'off' : 'currentDocument',
     quickSuggestions: { other: true, comments: false, strings: true },

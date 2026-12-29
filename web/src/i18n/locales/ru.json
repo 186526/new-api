@@ -9149,6 +9149,8 @@
     "Tokenizer matches": "Токенизатор совпадает",
     "Tokenizer probe": "Проверка токенизатора",
     "Unconfirmed": "Не подтверждено",
-    "{{value}} valid numbers": "Чисел распознано: {{value}}"
+    "{{value}} valid numbers": "Чисел распознано: {{value}}",
+    "Full screen": "На весь экран",
+    "Exit full screen": "Выйти из полноэкранного режима"
   }
 }
