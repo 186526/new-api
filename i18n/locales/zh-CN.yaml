@@ -2,6 +2,8 @@
 # 中文（简体）翻译文件
 
 # Errors returned to AI clients
+playground.dubias_busy: "检测繁忙，请稍后重试。"
+playground.dubias_expired: "试算已失效，请重新试算。"
 playground.dubias_invalid: "模型指纹请求无效。"
 playground.dubias_unavailable: "模型指纹分析暂时不可用。"
 gateway.budget_unbounded: "无法确定本次请求的最高费用。"

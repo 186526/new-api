@@ -52,10 +52,22 @@ const target = {
   disabled: false,
 }
 const reference = { group: 'premium', built_at: '2026-12-27T08:59:18.383Z' }
-const challenges = [292, 318, 332].map((expected_count) => ({
-  expected_count,
-  prompt: `Generate ${expected_count}`,
-}))
+const options = {
+  model: target.model,
+  protocol: 'chat',
+  parallel: true,
+  tokenizer: false,
+  image: false,
+}
+const estimate = {
+  ...reference,
+  ...options,
+  expires_at: Math.floor(Date.now() / 1000) + 300,
+  ticket: 'single-use',
+  detection: { min: 1, max: 3, input: 12, output: 23 },
+  typical: null,
+  full: null,
+}
 const result = {
   ...reference,
   decision: 'scored',
@@ -69,8 +81,6 @@ const result = {
     },
   ],
 }
-const chat = (content: string) =>
-  Response.json({ choices: [{ message: { content } }] })
 const originalUser = useAuthStore.getState().auth.user
 
 beforeEach(() => {
@@ -101,19 +111,55 @@ function show() {
 async function open() {
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Model fingerprint' }))
-  return screen.findByRole('button', { name: 'Start' })
+
+  const start = await screen.findByRole('button', { name: 'Start' })
+  await waitFor(() => expect(start).toBeEnabled())
+  return start
 }
+function stream(events: [string, object][]) {
+  return new Response(
+    events
+      .map(
+        ([event, data], idx) =>
+          `event: ${event}\ndata: ${JSON.stringify({ seq: idx + 1, ...data })}\n\n`
+      )
+      .join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } }
+  )
+}
+
+const started = { model: target.model, group: target.group }
+const sample = {
+  index: 2,
+  status: 'success',
+  numbers: 310,
+  duration_ms: 200,
+  state: 'settled',
+  quota: 42,
+  extra: 0,
+  attempts: [
+    { protocol: 'openai', status: 429 },
+    {
+      protocol: 'claude',
+      status: 200,
+      reasoning: 'low',
+      confirmed_tier: 'standard',
+    },
+  ],
+}
+const done = { quota: 42, extra: 0, incomplete: false, samples: [sample] }
 
 function answerRound(analysis: unknown, group = reference.group) {
+  request.mockResolvedValueOnce(Response.json({ ...estimate, group }))
   request.mockResolvedValueOnce(
-    Response.json({ ...reference, group, challenges })
+    stream([
+      ['started', { ...started, group }],
+      ['sample', { sample }],
+      ['ranking', { ranking: analysis }],
+      ['done', done],
+    ])
   )
-  for (const challenge of challenges) {
-    request.mockResolvedValueOnce(chat(`reply ${challenge.expected_count}`))
-  }
-  request.mockResolvedValueOnce(Response.json(analysis))
 }
-
 it('preserves Unicode and reserved characters in the selected group', async () => {
   const group = '测试 A+B & #1'
   answerRound({ ...result, group }, group)
@@ -121,7 +167,7 @@ it('preserves Unicode and reserved characters in the selected group', async () =
   view.rerender(<ModelFingerprint {...target} group={group} />)
   fireEvent.click(await open())
   expect(await screen.findByText('Candidate A')).toBeInTheDocument()
-  expect(request).toHaveBeenCalledTimes(5)
+  expect(request).toHaveBeenCalledTimes(2)
   for (const [path, init] of request.mock.calls) {
     const url = new URL(String(path), 'https://gateway.invalid')
     expect(url.search).toBe('')
@@ -140,33 +186,52 @@ it('disables the trigger when there is no model', () => {
   ).toBeDisabled()
 })
 
-it('stops before the next request when an answer exceeds the UTF-8 byte limit', async () => {
-  request.mockResolvedValueOnce(Response.json({ ...reference, challenges }))
-  request.mockResolvedValueOnce(chat('数'.repeat(5500)))
+it('keeps a partial result if the stream ends before the terminal event and never retries', async () => {
+  request.mockResolvedValueOnce(Response.json(estimate))
+  request.mockResolvedValueOnce(
+    stream([
+      ['started', started],
+      ['ranking', { ranking: result }],
+    ])
+  )
   show()
   fireEvent.click(await open())
   expect(await screen.findByText('Request failed')).toBeInTheDocument()
+  expect(screen.getByText('Candidate A')).toBeInTheDocument()
   expect(request).toHaveBeenCalledTimes(2)
 })
 
-it('requires confirmation and uses only the selected model, group and three isolated prompts', async () => {
+it('previews for free, then sends only the ticket once after confirmation', async () => {
   answerRound(result)
   show()
   const start = await open()
-  expect(screen.getByText(/three requests at normal rates/)).toBeInTheDocument()
+  expect(request).toHaveBeenCalledTimes(1)
   expect(screen.getByText(target.model)).toBeInTheDocument()
   expect(screen.getByText(target.group)).toBeInTheDocument()
-  expect(request).not.toHaveBeenCalled()
+  const link = screen.getByRole('link', { name: /Dubias/ })
+  expect(link).toHaveAttribute('href', 'https://lm.ikale.io/#/?mode=api')
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(screen.getByRole('dialog')).toHaveClass('overflow-hidden')
   fireEvent.click(start)
   fireEvent.click(start)
   expect(await screen.findByText('Candidate A')).toBeInTheDocument()
   expect(screen.getByText('93.2%')).toBeInTheDocument()
   expect(screen.getByText('Valid samples 3/3')).toBeInTheDocument()
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1')
+  expect(screen.getByText(/310/)).toBeInTheDocument()
+  expect(
+    screen.getByText(/Chat Completions → Chat Completions · 429/)
+  ).toBeInTheDocument()
+  expect(
+    screen.getByText(/Chat Completions → Anthropic Messages · 200/)
+  ).toBeInTheDocument()
+  expect(screen.getByText(/Confirmed tier · standard/)).toBeInTheDocument()
   expect(request.mock.calls.map(([path]) => path)).toEqual([
-    '/pg/dubias/challenges',
-    ...Array(3).fill('/pg/chat/completions'),
-    '/pg/dubias/analyze',
+    '/pg/dubias/estimate',
+    '/pg/dubias/run',
   ])
+  expect(getFreshAuthHeaders).toHaveBeenCalledTimes(2)
   for (const [, init] of request.mock.calls) {
     expect(init).toMatchObject({
       method: 'POST',
@@ -182,20 +247,68 @@ it('requires confirmation and uses only the selected model, group and three isol
   const bodies = request.mock.calls.map(([, init]) =>
     JSON.parse(String(init?.body))
   )
-  expect(bodies).toEqual([
-    {},
-    ...challenges.map(({ prompt }) => ({
-      model: target.model,
-      messages: [{ role: 'user', content: prompt }],
-      stream: false,
-    })),
-    {
-      outputs: challenges.map(({ expected_count }) => ({
-        expected_count,
-        text: `reply ${expected_count}`,
-      })),
-    },
-  ])
+  expect(bodies).toEqual([options, { ticket: estimate.ticket }])
+})
+
+it('discards stale previews and refreshes options via the keyboard', async () => {
+  let finish: (response: Response) => void = () => {}
+  request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  request.mockResolvedValueOnce(
+    Response.json({ ...estimate, image: true, ticket: 'updated' })
+  )
+  request.mockResolvedValueOnce(
+    stream([
+      ['started', started],
+      ['done', done],
+    ])
+  )
+  show()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Model fingerprint' }))
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+  const image = screen.getByRole('checkbox', { name: 'Image mode' })
+  image.focus()
+  await user.keyboard(' ')
+  expect(image).toBeChecked()
+  const start = screen.getByRole('button', { name: 'Start' })
+  expect(start).toBeDisabled()
+  await waitFor(() => expect(start).toBeEnabled())
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  finish(Response.json(estimate))
+  await user.click(start)
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({
+    ticket: 'updated',
+  })
+})
+
+it('keeps the ranking after a probe without usage evidence', async () => {
+  request.mockResolvedValueOnce(Response.json(estimate))
+  request.mockResolvedValueOnce(Response.json({ ...estimate, tokenizer: true }))
+  request.mockResolvedValueOnce(
+    stream([
+      ['started', started],
+      ['ranking', { ranking: result }],
+      [
+        'tokenizer',
+        { sent: 1, result: { status: 'insufficient', confidence: 0 } },
+      ],
+      ['done', done],
+    ])
+  )
+  show()
+  const start = await open()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Tokenizer probe' }))
+  await waitFor(() => expect(start).toBeEnabled())
+  expect(screen.getByText(/up to 22/)).toBeInTheDocument()
+  fireEvent.click(start)
+  expect(await screen.findByText('Not enough evidence')).toBeInTheDocument()
+  expect(screen.getByText('Candidate A')).toBeInTheDocument()
 })
 
 it('shows a partial ranking without probability even if supplied', async () => {
@@ -222,7 +335,7 @@ it.each([
 )
 
 it('stops on the first rejection with no further paid request', async () => {
-  request.mockResolvedValueOnce(Response.json({ ...reference, challenges }))
+  request.mockResolvedValueOnce(Response.json(estimate))
   request.mockResolvedValueOnce(
     Response.json({ error: { message: 'Insufficient quota' } }, { status: 403 })
   )
@@ -233,19 +346,18 @@ it('stops on the first rejection with no further paid request', async () => {
 })
 
 it('blocks paid requests when the resolved group differs from the selection', async () => {
-  request.mockResolvedValueOnce(
-    Response.json({ ...reference, group: 'trial', challenges })
-  )
+  request.mockResolvedValueOnce(Response.json({ ...estimate, group: 'trial' }))
   show()
-  fireEvent.click(await open())
+  fireEvent.click(screen.getByRole('button', { name: 'Model fingerprint' }))
   expect(await screen.findByText('Request failed')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
   expect(request).toHaveBeenCalledTimes(1)
 })
 
 it.each(['stop', 'escape', 'model', 'group', 'user', 'unmount'])(
   'aborts the current request on %s',
   async (change) => {
-    request.mockResolvedValueOnce(Response.json({ ...reference, challenges }))
+    request.mockResolvedValueOnce(Response.json(estimate))
     request.mockImplementationOnce(
       (_, init) =>
         new Promise((_, reject) => {
@@ -276,3 +388,87 @@ it.each(['stop', 'escape', 'model', 'group', 'user', 'unmount'])(
     expect(request).toHaveBeenCalledTimes(2)
   }
 )
+
+it('resets incompatible fields, bounds Gemini budgets and hides stale prices', async () => {
+  request.mockResolvedValueOnce(Response.json(estimate))
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...estimate,
+      protocol: 'gemini',
+      budget: 0,
+      detection: null,
+    })
+  )
+  show()
+  const start = await open()
+  const protocol = screen.getByRole('combobox', { name: 'Protocol' })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Service tier' }), {
+    target: { value: 'flex' },
+  })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Reasoning effort' }), {
+    target: { value: 'high' },
+  })
+  fireEvent.change(protocol, { target: { value: 'Gemini generateContent' } })
+  expect(
+    screen.getByRole('combobox', { name: 'Reasoning effort' })
+  ).toHaveValue('')
+  expect(screen.queryByRole('combobox', { name: 'Service tier' })).toBeNull()
+  const budget = screen.getByRole('spinbutton', { name: 'Thinking budget' })
+  fireEvent.change(budget, { target: { value: '24577' } })
+  expect(start).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('24576')
+  expect(screen.queryByText(/Input tokens/)).toBeNull()
+  fireEvent.change(budget, { target: { value: '0' } })
+  expect(await screen.findByText('Estimate unavailable')).toBeInTheDocument()
+  expect(request.mock.calls).toHaveLength(2)
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+    ...options,
+    protocol: 'gemini',
+    budget: 0,
+  })
+})
+
+it('stops while the probe runs and preserves the visible ranking until a new preview', async () => {
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+  const input = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller
+    },
+  })
+  request.mockResolvedValueOnce(Response.json(estimate))
+  request.mockResolvedValueOnce(Response.json({ ...estimate, tokenizer: true }))
+  request.mockResolvedValueOnce(
+    new Response(input, { headers: { 'Content-Type': 'text/event-stream' } })
+  )
+  request.mockResolvedValueOnce(
+    Response.json({ ...estimate, tokenizer: true, ticket: 'new' })
+  )
+  show()
+  const start = await open()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Tokenizer probe' }))
+  await waitFor(() => expect(start).toBeEnabled())
+  fireEvent.click(start)
+  const first = stream([
+    ['started', started],
+    ['sample', { sample }],
+    ['ranking', { ranking: result }],
+    ['tokenizer', { sent: 1 }],
+  ])
+  streamController?.enqueue(new Uint8Array(await first.arrayBuffer()))
+  expect(await screen.findByText('Candidate A')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  expect(screen.getByText('Candidate A')).toBeInTheDocument()
+  expect(request.mock.calls[2][1]?.signal?.aborted).toBe(true)
+  await waitFor(() => expect(input.locked).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: 'New estimate' }))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled()
+  )
+  expect(screen.queryByText('Candidate A')).toBeNull()
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    '/pg/dubias/estimate',
+    '/pg/dubias/estimate',
+    '/pg/dubias/run',
+    '/pg/dubias/estimate',
+  ])
+})

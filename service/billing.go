@@ -113,10 +113,12 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 	if quotaDelta != 0 {
 		applied, err := postConsumeQuotaWithResult(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
 		if applied.FundingApplied {
+			dubiasFunding(ctx, relayInfo).settlement(relayInfo, actualQuota)
 			settledSession(relayInfo, actualQuota).record("settle")
 		}
 		return err
 	}
+	dubiasFunding(ctx, relayInfo).settlement(relayInfo, actualQuota)
 	settledSession(relayInfo, actualQuota).record("settle")
 	return nil
 }

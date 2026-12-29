@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
@@ -99,4 +100,19 @@ func writePlaygroundError(c *gin.Context, newAPIError *types.NewAPIError) {
 	c.JSON(newAPIError.StatusCode, gin.H{
 		"error": newAPIError.ToOpenAIError(common.UpstreamAddresses(c)...),
 	})
+}
+
+func RegisterPlaygroundText(relay *gin.RouterGroup) {
+	relay.POST("/chat/completions", Playground)
+	relay.POST("/responses", func(c *gin.Context) { PlaygroundRelay(c, types.RelayFormatOpenAIResponses) })
+	relay.POST("/messages", func(c *gin.Context) { PlaygroundRelay(c, types.RelayFormatClaude) })
+	relay.POST("/v1beta/models/*path", func(c *gin.Context) {
+		path := c.Request.URL.Path
+		if !strings.HasSuffix(path, ":generateContent") && !strings.HasSuffix(path, ":streamGenerateContent") {
+			c.AbortWithStatus(404)
+			return
+		}
+		PlaygroundRelay(c, types.RelayFormatGemini)
+	})
+
 }

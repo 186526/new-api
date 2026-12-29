@@ -357,6 +357,8 @@ func migrateDB() error {
 		&SessionUsageEvent{},
 		&SessionUsageBatch{},
 		&AuthFlow{},
+		&DubiasQuote{},
+		&DubiasRunLease{},
 		&ExternalIdentityClaim{},
 		&PasskeyCredential{},
 		&Option{},

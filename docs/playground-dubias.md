@@ -1,27 +1,34 @@
 # Playground 模型指纹
 
-在 Playground 的聊天页选好模型和分组，点击输入框左下角工具栏的指纹图标打开「模型指纹」，核对选择后点击「开始」。每轮最多发送三次单独的非流式 Chat Completions 请求，按当前分组的正常费率结算。点击「停止」会取消正在等待的请求并停止发送后续请求。已经产生的用量仍按网关规则结算。
+在 Playground 聊天页选择模型和分组，从输入框左下角打开「模型指纹」。服务端免费试算，点击「开始」才会发送计费请求。弹窗独立保存本轮选项，关闭后不保留凭证。访问 [Dubias 原站](https://lm.ikale.io/#/?mode=api) 会打开新标签页，检测过程不向原站传输数据。
 
-[Dubias](https://github.com/Ikaleio/dubias) 根据模型生成整数的偏好，与参考库里的模型进行比较。结果列出最多三个候选模型及所属系列。三份样本有效时才显示库内概率。只有一两份有效时只显示排名。有效数字太少或序列特征不符合要求时不排名。模型可能不在库内，同一分组也可能把不同请求发给不同渠道，排名无法确认实际模型身份。
+默认使用 Chat Completions 并发完成三题。也可以选择 Responses、Anthropic Messages 或 Gemini generateContent，关闭并发后逐题发送。推理强度和服务等级默认跟随模型。Messages 使用自适应思考和 speed，Gemini 的思考等级与数字预算互斥。渠道可以过滤参数或转换协议，进度中分别显示入口、各次出站、转发参数和可确认的服务等级。未确认的值不代表上游接受了请求的参数。
+
+图片模式每题使用一张本地生成的白底 PNG，宽度最多 1024 像素，文件最多 512 KiB。模型需要支持图片输入。字体缺字或图片超限会阻止试算。参考数据来自文字题，图片可能影响排名。三份有效样本才显示库内概率，一两份只显示排名。混合渠道可能分配不同模型，排名无法证明模型身份。
+
+分词器探测默认关闭。启用后，三题排名先返回。探测使用同一协议发送文字对照和最多二十段短文本，通常额外约十二次，最多二十二次。第一条对照缺少上游用量时停止。至少四段有效样本后按参考库的停止条件判断，最后重复对照检查漂移。共享分词器、未收录、计数漂移和证据不足均独立展示，不改变主排名。
+
+## 费用与停止
+
+试算按选定分组和当前模型价格计算，包含图片，按题目要求的整数数量估计可见输出。短文本采用代表性样本与一个输出 Token。推理消耗、动态选题、参数过滤和重试会影响最终费用，区间不构成上限。缺失定价时金额显示不可用。
+
+每次逻辑调用均经过控制台会话复核、分组权限、站点 Hook、正常路由和独立结算。检测不携带聊天历史、工具设置、用户附件或临时 Hook。单次含重试最多 120 秒，整轮最多十分钟。停止、关闭弹窗或断开连接会取消在途请求并停止派发。已发送请求可能保留预扣。终态只合计确认金额，独立附加费已计入合计。待退款、部分退款和结算未确认时请核对账务记录。连接中断后不要自动重发。
 
 ## 控制台接口
 
-接口只接受控制台登录会话。每个请求使用 `X-Playground-Group` 选择分组，省略时使用账户所属分组。网关对每次请求校验分组权限。请求格式见 [OpenAPI](openapi/api.json)。
+[OpenAPI](openapi/api.json) 列出请求参数。接口仅接受控制台登录会话。使用 X-Playground-Group 指定分组，缺省使用账户分组。两个新接口分别限流。
 
-- `POST /pg/dubias/challenges` 接收空对象，先加载本地参考库，再返回实际分组、参考库构建时间和三道随机题目。
-- 浏览器依次调用 `POST /pg/chat/completions`。每次只发送选定模型、单条用户题目和 `stream=false`。聊天记录、临时 Hook 和工具设置不会随题目提交。请求沿用网关的正常路由、站点策略和消费日志。浏览器遇到请求失败会停止，不自动重试。
-- `POST /pg/dubias/analyze` 接收一至三份回答，每份包含 `text` 及对应的 `expected_count`。单份文本最多 16 KiB，请求体最多 64 KiB。返回的 `built_at` 和分组须与本轮题目一致。两个辅助接口均不调用上游、不扣费，不提供外部地址或密钥输入。
+- `POST /pg/dubias/estimate` 接收最多 4 KiB JSON。返回当前分组、参考库时间、规范选项、试算金额和五分钟内有效的一次性 ticket。每名用户最多保留八份未使用预览。
+- `POST /pg/dubias/run` 仅接收 ticket，最多 512 字节。响应为同一次 POST 的事件流，seq 从 1 递增。started 后按完成顺序发送 sample，index 从 1 开始。ranking 后可选 tokenizer，连接正常时以 done 或 error 结束。每十五秒发送注释心跳。探测请求数是逻辑次数，网关可能重试。执行凭证不进入 URL。
+- 凭证无效、已使用、过期或计价条件改变返回 409。已有轮次或进程名额不足返回 429。主库不可用或提交结果不明返回 503。失败后应重新试算。
+- 旧网页仍可调用免费的 `POST /pg/dubias/challenges` 和 `POST /pg/dubias/analyze`。前者接收空对象，后者接收至多三份回答，每份 text 最多 16 KiB 并附 expected_count。旧网页自行提交的模型请求照常计费。
 
-## 发布与复验
+## 数据与发布
 
-使用同一提交的后端和网页镜像。分离部署先升级所有提供 `/pg` 的代理节点，再更新网页。回退时先撤下网页入口。无需数据库迁移、额外 Redis 或 Dubias 网络连接。参考库内置于 Go 二进制，浏览器无需下载。每个代理进程首次查询需要可写的临时目录，解压文件约 13 MiB，加载后删除。进程复用内存中的检测器，评分串行执行，等待超过五秒会返回服务不可用。
+主库新增 dubias_quotes 和 dubias_run_leases。前者保存凭证及会话的用途隔离摘要、选项、合成题目、版本、请求和价格摘要，不保存 PNG 或模型回答。后者按用户排他。所有副本共用 CRYPTO_SECRET 和 SESSION_SECRET。领取与消费在同一事务内完成。每十五秒按数据库时间续租，租期六十秒。异常退出后再等待一百二十秒保护期才允许新凭证接手。管理节点每三十秒分批清理过期记录。每进程最多十二个并发子请求，分词器最多占用九个。
 
-应用固定使用 [Go SDK v0.4.0](https://github.com/Ikaleio/dubias/tree/sdk/go/v0.4.0/sdk/go) 和 [lmfpd-data 0.0.1798362275455](https://www.npmjs.com/package/lmfpd-data/v/0.0.1798362275455)。参考数据来自 npm 包的 `bundle.json`、`chunks/` 和 `LICENSE`。更新时核对 npm 发布的完整性摘要，成套替换 `pkg/dubias/data/` 并保留许可。加载时校验解压文件的 SHA-256 和模型清单。所有副本应使用同一参考库。
+先更新迁移管理节点并核对两表和唯一索引，再更新其余管理节点、代理及网页。代理需关闭事件流缓冲并允许长连接。回退先恢复旧网页，停止启动新轮次，等待在途扣费与退款完成，再回退后端，保留两表与已消费记录。无需新增 Redis 或外部服务。
 
-在应用根目录运行以下命令。测试使用合成数字和本地 HTTP 上游，不产生外部费用。
+服务端内置 [Go SDK v0.4.0](https://github.com/Ikaleio/dubias/tree/sdk/go/v0.4.0/sdk/go) 和 lmfpd-data 0.0.1798362275455。首次加载需要可写临时目录，解压约 13 MiB 后删除，进程复用检测器。更新时保留参考库许可和完整性校验，所有副本使用同一版本。[分词器与字体来源](../pkg/dubias/data/SOURCES.md) 记录固定版本及许可。
 
-```sh
-GOWORK=off GOTOOLCHAIN=go1.26.12 go test -race -count=1 ./pkg/dubias
-GOWORK=off GOTOOLCHAIN=go1.26.12 go test -race -count=1 -run 'TestPlaygroundDubias|TestPlaygroundRequiresTheDashboardSession' ./router
-(cd web && bun run test src/features/playground)
-```
+在应用根目录执行 `go test -race -count=1 ./pkg/dubias ./router ./service ./controller ./model ./middleware ./relay ./relay/common ./relay/channel/gemini`。前端在 web 目录执行 `bun run test src/features/playground`。测试只使用合成输入和本地上游。

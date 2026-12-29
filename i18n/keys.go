@@ -20,6 +20,8 @@ const (
 	MsgAuthChannelSelectForbidden = "auth.channel_select_forbidden"
 
 	MsgRateLimitReached      = "rate_limit.reached"
+	MsgDubiasBusy            = "playground.dubias_busy"
+	MsgDubiasExpired         = "playground.dubias_expired"
 	MsgDubiasInvalid         = "playground.dubias_invalid"
 	MsgDubiasUnavailable     = "playground.dubias_unavailable"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"

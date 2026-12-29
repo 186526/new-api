@@ -28,14 +28,14 @@ func ModelPath(path string) (model string, start, end int, ok bool) {
 	switch {
 	case strings.HasPrefix(path, geminiModelsPrefix):
 		start = len(geminiModelsPrefix)
-		end = strings.IndexByte(path[start:], ':')
+		end = GeminiActionIndex(path[start:])
 		if end < 0 {
 			end = len(path) - start
 		}
 		end += start
 	case strings.HasPrefix(path, openAIModelsPrefix):
 		start = len(openAIModelsPrefix)
-		end = strings.IndexByte(path[start:], ':')
+		end = GeminiActionIndex(path[start:])
 		if end < 0 {
 			return "", 0, 0, false
 		}
@@ -90,4 +90,18 @@ func Apply(c *gin.Context) bool {
 // controller reads the model from the request path after the distributor runs.
 func RewriteGeminiPath(c *gin.Context) {
 	Apply(c)
+}
+
+// GeminiActionIndex preserves colons that are part of an upstream model ID.
+func GeminiActionIndex(path string) int {
+	path, _, _ = strings.Cut(path, "?")
+	index := strings.LastIndexByte(path, ':')
+	if index < 0 {
+		return -1
+	}
+	switch path[index+1:] {
+	case "generateContent", "streamGenerateContent", "predict", "predictLongRunning", "embedContent", "batchEmbedContents", "countTokens", "cachedContents", "batchGenerateContent", "generateText", "embedText":
+		return index
+	}
+	return -1
 }

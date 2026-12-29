@@ -1,6 +1,8 @@
 # English translations
 
 # Errors returned to AI clients
+playground.dubias_busy: "Fingerprint detection is busy. Try again later."
+playground.dubias_expired: "The estimate is no longer valid. Refresh it to continue."
 playground.dubias_invalid: "Invalid model fingerprint request."
 playground.dubias_unavailable: "Model fingerprint analysis is temporarily unavailable."
 gateway.budget_unbounded: "Cannot determine the maximum charge for this request."

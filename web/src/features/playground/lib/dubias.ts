@@ -22,134 +22,164 @@ import { getFreshAuthHeaders } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-const reference = z.object({
+import { readEvents, type FingerprintEvent } from './dubias-events'
+
+export const protocols = {
+  chat: 'Chat Completions',
+  responses: 'Responses',
+  messages: 'Anthropic Messages',
+  gemini: 'Gemini generateContent',
+}
+const amount = z.number().int().nonnegative()
+const price = z
+  .object({
+    min: amount,
+    max: amount,
+    input: amount,
+    output: amount,
+  })
+  .refine((value) => value.min <= value.max)
+  .nullable()
+
+const estimateSchema = z.object({
   group: z.string().min(1),
+  model: z.string().min(1),
   built_at: z.string().datetime(),
-})
-const roundSchema = reference.extend({
-  challenges: z
-    .array(
-      z.object({
-        expected_count: z.number().int().min(292).max(332),
-        prompt: z.string().min(1).max(8192),
-      })
-    )
-    .length(3),
-})
-const replySchema = z.object({
-  choices: z
-    .array(
-      z.object({
-        message: z.object({
-          content: z
-            .string()
-            .refine(
-              (text) => new TextEncoder().encode(text).byteLength <= 16 * 1024
-            )
-            .nullable(),
-        }),
-      })
-    )
-    .min(1),
-})
-const resultSchema = reference.extend({
-  decision: z.enum(['scored', 'partial', 'not_model', 'unscorable']),
-  used_outputs: z.number().int().min(0).max(3),
-  results: z
-    .array(
-      z.object({
-        model: z.string(),
-        display_name: z.string(),
-        family_name: z.string(),
-        probability: z.number().min(0).max(1).nullable(),
-      })
-    )
-    .max(3),
+  protocol: z.enum(['chat', 'responses', 'messages', 'gemini']),
+  reasoning: z.string().optional(),
+  tier: z.string().optional(),
+  budget: z.number().int().optional(),
+  parallel: z.boolean(),
+  image: z.boolean(),
+  tokenizer: z.boolean(),
+  ticket: z.string().min(1),
+  expires_at: amount,
+  detection: price,
+  typical: price,
+  full: price,
 })
 
-export type FingerprintResult = z.infer<typeof resultSchema>
+export type Estimate = z.infer<typeof estimateSchema>
+export type FingerprintOptions = Pick<
+  Estimate,
+  | 'protocol'
+  | 'reasoning'
+  | 'tier'
+  | 'budget'
+  | 'image'
+  | 'parallel'
+  | 'tokenizer'
+>
 export type FingerprintTarget = { userId: number; group: string; model: string }
-type Step =
-  | '/pg/dubias/challenges'
-  | '/pg/chat/completions'
-  | '/pg/dubias/analyze'
-type Round = {
-  target: FingerprintTarget
-  controller: AbortController
-  onProgress: (completed: number) => void
+type Request = { target: FingerprintTarget; controller: AbortController }
+type Run = Request & {
+  estimate: Estimate
+  notify: (event: FingerprintEvent) => void
 }
 
-async function send(round: Round, path: Step, body: unknown): Promise<unknown> {
-  const { controller, target } = round
-  const signal = controller.signal
+async function send(
+  request: Request,
+  step: 'estimate' | 'run',
+  body: unknown
+): Promise<Response> {
+  const signal = request.controller.signal
   signal.throwIfAborted()
-  const timeout = setTimeout(() => {
-    controller.abort(new DOMException('Timeout', 'TimeoutError'))
-  }, 120_000)
-  try {
-    const { Authorization } = await getFreshAuthHeaders()
-    signal.throwIfAborted()
-    if (
-      !Authorization ||
-      useAuthStore.getState().auth.user?.id !== target.userId
-    ) {
-      throw new Error()
-    }
-    const headers: Record<string, string> = {
-      Authorization,
-      'Content-Type': 'application/json',
-    }
-    if (target.group) {
-      // Fetch takes a ByteString. Gin reads the original UTF-8 header bytes.
-      const bytes = new TextEncoder().encode(target.group)
-      headers['X-Playground-Group'] = Array.from(bytes, (value) =>
-        String.fromCharCode(value)
-      ).join('')
-    }
-    const response = await fetch(path, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-      mode: 'same-origin',
-      credentials: 'same-origin',
-      redirect: 'error',
-      cache: 'no-store',
-    })
-    const data: unknown = await response.json()
-    signal.throwIfAborted()
-    if (!response.ok) throw createServerError(data)
-    return data
-  } finally {
-    clearTimeout(timeout)
+  const { Authorization } = await getFreshAuthHeaders()
+  signal.throwIfAborted()
+  const target = request.target
+  if (
+    !Authorization ||
+    useAuthStore.getState().auth.user?.id !== target.userId
+  ) {
+    throw new Error()
   }
+  const headers: Record<string, string> = {
+    Authorization,
+    'Content-Type': 'application/json',
+  }
+  if (target.group) {
+    // Fetch takes a ByteString. Gin reads the original UTF-8 header bytes.
+    const bytes = new TextEncoder().encode(target.group)
+    headers['X-Playground-Group'] = Array.from(bytes, (value) =>
+      String.fromCharCode(value)
+    ).join('')
+  }
+  const response = await fetch(`/pg/dubias/${step}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal,
+    mode: 'same-origin',
+    credentials: 'same-origin',
+    redirect: 'error',
+    cache: 'no-store',
+  })
+  signal.throwIfAborted()
+  if (!response.ok) throw createServerError(await response.json())
+  return response
 }
 
-export async function runFingerprint(round: Round): Promise<FingerprintResult> {
-  const challenge = roundSchema.parse(
-    await send(round, '/pg/dubias/challenges', {})
-  )
-  if (round.target.group && round.target.group !== challenge.group) {
+export async function previewFingerprint(
+  request: Request,
+  options: FingerprintOptions
+): Promise<Estimate> {
+  const target = request.target
+  const response = await send(request, 'estimate', {
+    model: target.model,
+    ...options,
+  })
+  const estimate = estimateSchema.parse(await response.json())
+  request.controller.signal.throwIfAborted()
+  if (
+    (target.group && estimate.group !== target.group) ||
+    estimate.model !== target.model ||
+    estimate.protocol !== options.protocol ||
+    estimate.parallel !== options.parallel ||
+    estimate.image !== options.image ||
+    estimate.tokenizer !== options.tokenizer ||
+    (estimate.reasoning ?? '') !== (options.reasoning ?? '') ||
+    (estimate.tier ?? '') !== (options.tier ?? '') ||
+    estimate.budget !== options.budget ||
+    estimate.expires_at * 1000 <= Date.now()
+  ) {
     throw new Error()
   }
-  const target = { ...round.target, group: challenge.group }
-  const resolved = { ...round, target }
-  const outputs = []
-  for (const probe of challenge.challenges) {
-    const response = await send(resolved, '/pg/chat/completions', {
-      model: target.model,
-      messages: [{ role: 'user', content: probe.prompt }],
-      stream: false,
-    })
-    const answer = replySchema.parse(response).choices[0].message.content
-    outputs.push({ text: answer ?? '', expected_count: probe.expected_count })
-    round.onProgress(outputs.length)
-  }
-  const result = resultSchema.parse(
-    await send(resolved, '/pg/dubias/analyze', { outputs })
-  )
-  if (result.group !== target.group || result.built_at !== challenge.built_at) {
+  return estimate
+}
+
+export async function runFingerprint(run: Run): Promise<void> {
+  const quote = run.estimate
+  const target = { ...run.target, group: quote.group }
+  const response = await send({ ...run, target }, 'run', {
+    ticket: quote.ticket,
+  })
+  if (
+    !response.body ||
+    !response.headers.get('content-type')?.startsWith('text/event-stream')
+  ) {
     throw new Error()
   }
-  return result
+  await readEvents(
+    response.body,
+    (event) => {
+      if (useAuthStore.getState().auth.user?.id !== target.userId) {
+        throw new Error()
+      }
+      if (
+        event.event === 'started' &&
+        (event.group !== quote.group || event.model !== quote.model)
+      ) {
+        throw new Error()
+      }
+      if (
+        event.event === 'ranking' &&
+        (event.ranking.group !== quote.group ||
+          event.ranking.built_at !== quote.built_at)
+      ) {
+        throw new Error()
+      }
+      run.notify(event)
+    },
+    run.controller.signal
+  )
 }

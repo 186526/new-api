@@ -1,4 +1,6 @@
 {
+  "failed to delete expired Dubias rounds: %s": "清理过期指纹检测记录失败，%s",
+  "failed to release Dubias lease: %s": "释放指纹检测租约失败，%s",
   "Dubias analysis unavailable: %s": "模型指纹分析暂时不可用，%s",
   "plugin binding synchronization failed": "插件绑定同步失败",
   "gateway budget heartbeat failed": "网关预算续期失败",

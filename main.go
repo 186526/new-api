@@ -145,6 +145,7 @@ func main() {
 	// the figure the metrics endpoint publishes is refreshed here rather than
 	// derived from usage logs.
 	if common.RunsAdmin() {
+		service.StartDubiasCleanup()
 		go controller.StartCommandCodeBalanceRefresh(controller.CommandCodeBalanceRefreshInterval)
 	}
 

@@ -530,6 +530,9 @@ func reportsCacheUsageFields(usage *dto.Usage) bool {
 func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge textCharge, extraContent []*common.Message, search *ServerSearchQuota) {
 	relayInfo.SessionTokens = sessionTextTokens(relayInfo, charge)
 	summary := charge.summary
+	if search == nil {
+		dubiasObservation(ctx).observeUsage(ctx, relayInfo, charge.originUsage)
+	}
 	telemetry.Usage(ctx, summary.PromptTokens, summary.CompletionTokens)
 	defer telemetry.Step(ctx, "billing.settle")()
 	if search != nil {

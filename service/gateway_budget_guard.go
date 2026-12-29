@@ -156,7 +156,7 @@ func GuardGatewayBudgetTool(c *gin.Context, chat, tool *relaycommon.RelayInfo, s
 		return gatewayRefusal(c, err)
 	}
 	if chat.Billing == nil && chat.PriceData.FreeModel {
-		chat.Billing = &BillingSession{relayInfo: chat}
+		chat.Billing = &BillingSession{relayInfo: chat, dubias: dubiasFunding(c, chat)}
 	}
 	session, ok := chat.Billing.(*BillingSession)
 	if !ok {

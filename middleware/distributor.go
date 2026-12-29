@@ -19,6 +19,7 @@ import (
 	"github.com/186526/new-api/pkg/jsplugin"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relay/modelpath"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/service/websearch/abstract"
@@ -651,32 +652,18 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	return nil
 }
 
-// extractModelNameFromGeminiPath 从 Gemini API URL 路径中提取模型名
-// 输入格式: /v1beta/models/gemini-2.0-flash:generateContent
-// 输出: gemini-2.0-flash
 func extractModelNameFromGeminiPath(path string) string {
-	// 查找 "/models/" 的位置
-	modelsPrefix := "/models/"
-	modelsIndex := strings.Index(path, modelsPrefix)
-	if modelsIndex == -1 {
+	_, name, found := strings.Cut(path, "/models/")
+	if !found {
 		return ""
 	}
-
-	// 从 "/models/" 之后开始提取
-	startIndex := modelsIndex + len(modelsPrefix)
-	if startIndex >= len(path) {
+	if end := modelpath.GeminiActionIndex(name); end >= 0 {
+		name = name[:end]
+	}
+	if _, err := relaycommon.GeminiModelPath(name); err != nil {
 		return ""
 	}
-
-	// 查找 ":" 的位置，模型名在 ":" 之前
-	colonIndex := strings.Index(path[startIndex:], ":")
-	if colonIndex == -1 {
-		// 如果没有找到 ":"，返回从 "/models/" 到路径结尾的部分
-		return path[startIndex:]
-	}
-
-	// 返回模型名部分
-	return path[startIndex : startIndex+colonIndex]
+	return name
 }
 
 // Only the first model selects the upload channel. Submission authenticates

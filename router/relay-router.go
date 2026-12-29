@@ -347,21 +347,13 @@ func SetPlaygroundRouter(router *gin.Engine) {
 	playgroundRouter.POST("/hookjs/test", controller.TestUserHookJs)
 	fingerprints := playgroundRouter.Group("/dubias", middleware.PlaygroundGroupMiddleware())
 	fingerprints.POST("/challenges", middleware.UserCriticalRateLimit("dubias-challenges"), controller.PlaygroundDubiasChallenges)
+	fingerprints.POST("/estimate", middleware.UserCriticalRateLimit("dubias-estimate"), controller.PlaygroundDubiasEstimate)
+	fingerprints.POST("/run", middleware.UserCriticalRateLimit("dubias-run"), controller.PlaygroundDubiasRun)
 	fingerprints.POST("/analyze", middleware.UserCriticalRateLimit("dubias-analyze"), controller.PlaygroundDubiasAnalyze)
 	{
 		relay := playgroundRouter.Group("")
 		relay.Use(middleware.PlaygroundGroupMiddleware(), middleware.GatewayHook(), middleware.Distribute())
-		relay.POST("/chat/completions", controller.Playground)
-		relay.POST("/responses", func(c *gin.Context) { controller.PlaygroundRelay(c, types.RelayFormatOpenAIResponses) })
-		relay.POST("/messages", func(c *gin.Context) { controller.PlaygroundRelay(c, types.RelayFormatClaude) })
-		relay.POST("/v1beta/models/*path", func(c *gin.Context) {
-			path := c.Request.URL.Path
-			if !strings.HasSuffix(path, ":generateContent") && !strings.HasSuffix(path, ":streamGenerateContent") {
-				c.AbortWithStatus(404)
-				return
-			}
-			controller.PlaygroundRelay(c, types.RelayFormatGemini)
-		})
+		controller.RegisterPlaygroundText(relay)
 		relay.POST("/tools/search", func(c *gin.Context) {
 			controller.PlaygroundRelay(c, types.RelayFormatDeepSeekTools)
 		})

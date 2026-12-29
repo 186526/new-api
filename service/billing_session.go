@@ -29,6 +29,7 @@ import (
 // BillingSession 封装单次请求的预扣费/结算/退款生命周期。
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
+	dubias           *DubiasObservation
 	relayInfo        *relaycommon.RelayInfo
 	budget           *gatewayHold
 	funding          FundingSource
@@ -59,6 +60,13 @@ func (s *BillingSession) Settle(actualQuota int) (result error) {
 	defer func() {
 		if !s.settled {
 			return
+		}
+		if s.dubias != nil {
+			applied := actualQuota
+			if s.relayInfo.BillingSource == BillingSourceSubscription {
+				applied = s.preConsumedQuota + int(s.relayInfo.SubscriptionPostDelta)
+			}
+			s.dubias.settlement(s.relayInfo, applied)
 		}
 		receipt = settledSession(s.relayInfo, actualQuota)
 		if receipt.identity != nil && s.relayInfo.BillingSource == BillingSourceSubscription {
@@ -159,6 +167,9 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		s.budget.finish(0)
 	}
 	if s.settled || s.refunded || !s.needsRefundLocked() {
+		if !s.settled && s.preConsumedQuota == 0 {
+			s.dubias.record("not_needed", 0)
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -185,6 +196,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			common.SysError("failed to persist quota refund decision: " + err.Error())
 			return
 		}
+		s.dubias.record("pending", -1)
 		applySQLRefund(func(ctx context.Context) (string, error) {
 			status, err := debit.ApplyRefund(ctx)
 			retained := s.preConsumedQuota
@@ -192,6 +204,9 @@ func (s *BillingSession) Refund(c *gin.Context) {
 				retained = 0
 			}
 			s.finishRefund(retained)
+			if err == nil {
+				s.dubias.refund(status, retained)
+			}
 			return status, err
 		}, persistOutcome)
 		return
@@ -230,6 +245,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 
 	// 退款在请求返回后仍要执行的额度写入：交给 model 跟踪，关停时先等它完成再 flush，
 	// 否则借记被 flush 写入、退款却还排在队列里，失败请求会真实扣费。
+	s.dubias.record("pending", -1)
 	model.GoDetachedQuotaWork(func() {
 		// 1) 退还资金来源
 		retained := 0
@@ -269,6 +285,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 				common.SysLog(common.LogText("error refunding token quota: %s", err.Error()))
 			}
 		}
+		s.dubias.refund(status, retained)
 		persistOutcome(status)
 	})
 }
@@ -623,6 +640,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		relayInfo.UserQuota = userQuota
 
 		session := &BillingSession{
+			dubias:    dubiasFunding(c, relayInfo),
 			relayInfo: relayInfo,
 			funding:   &WalletFunding{userId: relayInfo.UserId},
 			lang:      i18n.StatedLang(c),
@@ -639,6 +657,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			subConsume = 1
 		}
 		session := &BillingSession{
+			dubias:    dubiasFunding(c, relayInfo),
 			relayInfo: relayInfo,
 			lang:      i18n.StatedLang(c),
 			funding: &SubscriptionFunding{

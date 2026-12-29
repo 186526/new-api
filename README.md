@@ -256,7 +256,7 @@ Super administrators can enable [User Hook](docs/gateway-hooks.md) under **Conso
 
 Open **User Hook → New script** to edit and test a draft before saving. Bind the saved script to an API key to use it.
 
-In Playground → Chat, select a model and group, open **Model fingerprint** from the lower-left toolbar, and click **Start**. The gateway bills up to three normal chat requests and ranks the replies locally with [Dubias](docs/playground-dubias.md). A match is an estimate within the reference bank and cannot verify the upstream model's identity.
+In Playground → Chat, select a model and group, then open **Model fingerprint** in the lower-left toolbar for a free estimate. **Start** runs three billed requests on the server, concurrently by default. Choose Chat Completions, Responses, Messages or Gemini, and optionally send the challenges as images. The separate tokenizer probe adds up to 22 billed text calls. Stopping may still incur charges for dispatched requests. See [Dubias setup, limits and migration](docs/playground-dubias.md). Rankings only compare models in the reference bank.
 
 See [replay isolation](docs/gateway-replay.md) for the dedicated Redis requirement and read-only transition window, [account invitations](docs/invitations.md) for the opt-in registration flow, [cache attribution and alerts](docs/gateway-intelligence.md) for opt-in hourly notifications, and [gateway operations](docs/gateway-operations.md) for reconciliation, tracing, and plugin limits. The [verification report](docs/gateway-acceptance.md) covers local test results and outstanding release checks. Upgrade the migration owner before other instances. Leave new registration flows off until all nodes understand the pending account states.
 

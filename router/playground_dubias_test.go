@@ -47,7 +47,7 @@ func TestPlaygroundDubiasRequiresSessionAndAllowedGroup(t *testing.T) {
 	})
 	scoped := dashboardScopedToken(t, user, "profile:read")
 	engine := newPlaygroundEngine(t)
-	for _, path := range []string{dubiasChallengesPath, dubiasAnalyzePath} {
+	for _, path := range []string{dubiasChallengesPath, dubiasAnalyzePath, "/pg/dubias/estimate", "/pg/dubias/run"} {
 		t.Run(path, func(t *testing.T) {
 			anonymous := servePlayground(engine, httptest.NewRequest(http.MethodPost, path, nil))
 			assert.Equal(t, http.StatusUnauthorized, anonymous.Code)

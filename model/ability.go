@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sort"
@@ -532,4 +533,20 @@ func FixAbility() (int, int, error) {
 	}
 	InitChannelCache()
 	return successCount, failCount, nil
+}
+
+// EnabledGroupsForModel retains the requested group order for automatic routing.
+func EnabledGroupsForModel(ctx context.Context, groups []string, name string) ([]string, error) {
+	var enabled []string
+	err := DB.WithContext(ctx).Model(&Ability{}).Where(commonGroupCol+" IN ? AND model = ? AND enabled = ?", groups, name, true).Distinct(commonGroupCol).Pluck("group", &enabled).Error
+	if err != nil {
+		return nil, err
+	}
+	result := make([]string, 0, len(enabled))
+	for _, group := range groups {
+		if slices.Contains(enabled, group) {
+			result = append(result, group)
+		}
+	}
+	return result, nil
 }

@@ -707,6 +707,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
+	if err := service.CheckDubiasDispatch(c); err != nil {
+		return nil, err
+	}
 	body.Hand()
 	// Clients are cached and shared across channels, so override redirect
 	// behavior on a shallow copy instead of mutating the cached client. This
@@ -724,9 +727,14 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	finishDubias := service.ObserveDubiasDispatch(c, info, req)
 	resp, err := relayClient.Do(req)
+	if finishDubias != nil && (resp != nil || upstreamRequestBodyWritten(req)) {
+		finishDubias(resp)
+	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled) {
+		dubiasTimeout := finishDubias != nil && upstreamRequestBodyWritten(req) && errors.Is(c.Request.Context().Err(), context.DeadlineExceeded)
+		if dubiasTimeout || errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled) {
 			info.ClientCanceledUpstream = true
 		}
 		logger.LogError(c, common2.LogText("do request failed: %s", err.Error()))

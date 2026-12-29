@@ -278,7 +278,7 @@ func PreConsumeGatewayBilling(c *gin.Context, info *relaycommon.RelayInfo, raw [
 		}
 	}()
 	if info.PriceData.FreeModel && amount == 0 {
-		info.Billing = &BillingSession{relayInfo: info, budget: hold}
+		info.Billing = &BillingSession{relayInfo: info, budget: hold, dubias: dubiasFunding(c, info)}
 	} else {
 		if apiErr := PreConsumeBilling(c, info.PriceData.QuotaToPreConsume, info); apiErr != nil {
 			return apiErr

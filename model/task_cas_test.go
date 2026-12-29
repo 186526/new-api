@@ -44,6 +44,8 @@ func TestMain(m *testing.M) {
 		&User{},
 		&UserSession{},
 		&AuthFlow{},
+		&DubiasQuote{},
+		&DubiasRunLease{},
 		&ExternalIdentityClaim{},
 		&Token{},
 		&PasskeyCredential{},

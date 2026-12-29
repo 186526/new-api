@@ -59,13 +59,349 @@
     }
   ],
   "paths": {
+    "/pg/dubias/estimate": {
+      "post": {
+        "tags": [
+          "Playground"
+        ],
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Playground-Group",
+            "in": "header",
+            "description": "使用有权限的分组，省略时使用账户分组。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "summary": "免费试算模型指纹费用",
+        "description": "最多 4 KiB。预算仅适用于 Gemini，不能与推理等级同时设置。Messages 使用 fast 或 ultrafast。Chat 和 Responses 使用 flex 或 priority。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": [
+                      "chat",
+                      "responses",
+                      "messages",
+                      "gemini"
+                    ],
+                    "default": "chat"
+                  },
+                  "reasoning": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "budget": {
+                    "type": "integer",
+                    "minimum": -1,
+                    "maximum": 24576
+                  },
+                  "tier": {
+                    "type": "string",
+                    "enum": [
+                      "flex",
+                      "priority",
+                      "fast",
+                      "ultrafast"
+                    ]
+                  },
+                  "parallel": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "image": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "tokenizer": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "返回同一轮试算的选项、Unix 秒到期时间和三题、典型探测、完整探测的费用。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "protocol": {
+                      "type": "string",
+                      "enum": [
+                        "chat",
+                        "responses",
+                        "messages",
+                        "gemini"
+                      ],
+                      "default": "chat"
+                    },
+                    "reasoning": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "budget": {
+                      "type": "integer",
+                      "minimum": -1,
+                      "maximum": 24576
+                    },
+                    "tier": {
+                      "type": "string",
+                      "enum": [
+                        "flex",
+                        "priority",
+                        "fast",
+                        "ultrafast"
+                      ]
+                    },
+                    "parallel": {
+                      "type": "boolean",
+                      "default": true
+                    },
+                    "image": {
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "tokenizer": {
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "group": {
+                      "type": "string"
+                    },
+                    "ticket": {
+                      "type": "string"
+                    },
+                    "built_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "expires_at": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "detection": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "金额以额度为单位。缺少报价时为空。",
+                      "properties": {
+                        "min": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "max": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "input": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "output": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "typical": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "金额以额度为单位。缺少报价时为空。",
+                      "properties": {
+                        "min": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "max": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "input": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "output": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "full": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "金额以额度为单位。缺少报价时为空。",
+                      "properties": {
+                        "min": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "max": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "input": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "output": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "401": {
+            "description": "需要控制台会话"
+          },
+          "403": {
+            "description": "分组无权限"
+          },
+          "409": {
+            "description": "请重新试算"
+          },
+          "429": {
+            "description": "请求过多或正在执行"
+          },
+          "503": {
+            "description": "服务暂时不可用"
+          }
+        }
+      }
+    },
+    "/pg/dubias/run": {
+      "post": {
+        "tags": [
+          "Playground"
+        ],
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Playground-Group",
+            "in": "header",
+            "description": "使用有权限的分组，省略时使用账户分组。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "summary": "执行一次模型指纹检测",
+        "description": "最多 512 字节。仅凭同一用户和会话的一次性试算凭证启动。每次模型请求独立计费，停止后已发出的请求仍可能结算。禁止自动重连。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ticket"
+                ],
+                "properties": {
+                  "ticket": {
+                    "type": "string",
+                    "minLength": 43,
+                    "maxLength": 43
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "每帧 data 为带递增 seq 的 JSON。started 返回 model、group。sample 返回题号、状态、耗时、实扣及尝试列表。ranking 返回排名。tokenizer 返回发送数及可选结果。done 或 error 的 quota 包括 extra，incomplete 标记未确认金额。",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "401": {
+            "description": "需要控制台会话"
+          },
+          "403": {
+            "description": "分组无权限"
+          },
+          "409": {
+            "description": "请重新试算"
+          },
+          "429": {
+            "description": "请求过多或正在执行"
+          },
+          "503": {
+            "description": "服务暂时不可用"
+          }
+        }
+      }
+    },
     "/pg/dubias/challenges": {
       "post": {
         "tags": [
           "Playground"
         ],
         "summary": "生成模型指纹题目",
-        "description": "请求体为空对象，最多 1 KiB。本地检查参考库，不调用上游。浏览器随后通过 /pg/chat/completions 分别提交三道题目，按正常费率结算。",
+        "description": "请求体为空对象，最多 1 KiB。本地检查参考库，不调用上游。旧版网页随后通过 /pg/chat/completions 分别提交三道题目，按正常费率结算。",
         "security": [
           {
             "DashboardSession": []

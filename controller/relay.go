@@ -196,6 +196,10 @@ relayAttempts:
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relay.ResetRequestAttemptObservations(relayInfo)
+		if err := service.CheckDubiasDispatch(c); err != nil {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			break
+		}
 		relayInfo.RetryIndex = attemptIndex
 		attemptIndex++
 		// A canceled client reads no further attempt, and the canceled context

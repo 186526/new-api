@@ -16,9 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation } from '@tanstack/react-query'
-import { FingerprintIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { FingerprintIcon, ExternalLinkIcon } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ZodError } from 'zod'
 
@@ -27,74 +26,13 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { toIntlLocale } from '@/i18n/languages'
-import { markServerErrorHandled } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import {
-  runFingerprint,
-  type FingerprintResult,
-  type FingerprintTarget,
-} from '../lib/dubias'
-
-function Ranking(props: { result: FingerprintResult }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const result = props.result
-  const percent = new Intl.NumberFormat(locale, {
-    style: 'percent',
-    maximumFractionDigits: 1,
-  })
-  const date = new Date(result.built_at).toLocaleDateString(locale)
-  return (
-    <section className='space-y-3'>
-      <div className='text-muted-foreground flex flex-wrap justify-between gap-2 text-xs'>
-        <span>
-          {t('Valid samples {{used}}/3', { used: result.used_outputs })}
-        </span>
-        <span>{t('Reference data · {{date}}', { date })}</span>
-      </div>
-      {result.decision === 'unscorable' && (
-        <p>{t('Not enough numbers to rank models.')}</p>
-      )}
-      {result.decision === 'not_model' && (
-        <p>{t('The sequence does not resemble a model reply.')}</p>
-      )}
-      {result.decision === 'partial' && (
-        <p>
-          {t(
-            'Partial results only. Probabilities require three valid samples.'
-          )}
-        </p>
-      )}
-      {result.results.length > 0 && (
-        <ol className='divide-y rounded-lg border px-3'>
-          {result.results.map((candidate, index) => (
-            <li key={candidate.model} className='flex items-center gap-3 py-2'>
-              <span className='text-muted-foreground text-xs tabular-nums'>
-                {index + 1}
-              </span>
-              <div className='min-w-0 flex-1 break-all'>
-                <p className='font-medium'>
-                  {candidate.display_name || candidate.model}
-                </p>
-                <p className='text-muted-foreground text-xs'>
-                  {candidate.family_name}
-                </p>
-              </div>
-              {result.decision === 'scored' &&
-                candidate.probability != null && (
-                  <span className='font-medium tabular-nums'>
-                    {percent.format(candidate.probability)}
-                  </span>
-                )}
-            </li>
-          ))}
-        </ol>
-      )}
-    </section>
-  )
-}
+import { useFingerprint } from '../hooks/use-fingerprint'
+import type { FingerprintTarget } from '../lib/dubias'
+import { FingerprintOptions } from './fingerprint-options'
+import { FingerprintPrice } from './fingerprint-price'
+import { FingerprintProgress } from './fingerprint-progress'
 
 type FingerprintProps = FingerprintTarget & { disabled: boolean }
 
@@ -107,62 +45,81 @@ export function ModelFingerprint(props: FingerprintProps) {
   )
 }
 
+function RoundError(props: { error: unknown; retry?: () => void }) {
+  const { t } = useTranslation()
+  const error = props.error
+  let title = t('Request failed')
+  if (error instanceof DOMException && error.name === 'TimeoutError') {
+    title = t('Task timed out')
+  } else if (
+    !(
+      error instanceof TypeError ||
+      error instanceof ZodError ||
+      error instanceof SyntaxError
+    )
+  ) {
+    title = getServerErrorMessage(error, title)
+  }
+  return (
+    <ErrorState
+      title={title}
+      onRetry={props.retry}
+      className='min-h-0 p-2 break-words'
+    />
+  )
+}
+
+function Controls(props: {
+  run: ReturnType<typeof useFingerprint>
+  disabled: boolean
+}) {
+  const { t } = useTranslation()
+  const run = props.run
+  if (run.phase === 'running') {
+    return (
+      <Button type='button' variant='outline' onClick={run.stop}>
+        {t('Stop')}
+      </Button>
+    )
+  }
+  if (run.phase === 'preview') {
+    return (
+      <Button
+        type='button'
+        disabled={props.disabled || !run.quote}
+        onClick={() => void run.start()}
+      >
+        {t('Start')}
+      </Button>
+    )
+  }
+  return (
+    <Button type='button' onClick={run.reset}>
+      {t('New estimate')}
+    </Button>
+  )
+}
+
 function FingerprintDialog(props: FingerprintProps) {
   const { t } = useTranslation()
-  const pending = useRef<AbortController | null>(null)
-  const [completed, setCompleted] = useState(0)
   const [open, setOpen] = useState(false)
-  const query = useMutation({
-    mutationFn: runFingerprint,
-    retry: false,
-    networkMode: 'always',
-    gcTime: 0,
-    meta: { errorToast: false },
-    onError: markServerErrorHandled,
-  })
-  useEffect(() => () => pending.current?.abort(), [])
-
-  function close() {
-    pending.current?.abort()
-    pending.current = null
-    query.reset()
-    setOpen(false)
-    setCompleted(0)
-  }
-
-  function start() {
-    if (pending.current || props.disabled || !props.model) return
-    const controller = new AbortController()
-    pending.current = controller
-    query.mutate({
-      target: props,
-      controller,
-      onProgress: (count) => {
-        if (!controller.signal.aborted) setCompleted(count)
-      },
-    })
-  }
-
-  function errorMessage(error: unknown) {
-    if (pending.current?.signal.reason?.name === 'TimeoutError') {
-      return t('Task timed out')
-    }
-    if (
-      error instanceof ZodError ||
-      error instanceof SyntaxError ||
-      error instanceof TypeError
-    ) {
-      return t('Request failed')
-    }
-    return getServerErrorMessage(error, t('Request failed'))
-  }
-
+  const run = useFingerprint(props, open)
+  const preview = run.phase === 'preview'
   return (
     <Dialog
       title={t('Model fingerprint')}
-      description={t(
-        'Dubias sends three requests at normal rates. They may use different channels.'
-      )}
+      description={
+        <a
+          href='https://lm.ikale.io/#/?mode=api'
+          target='_blank'
+          rel='noopener noreferrer'
+          referrerPolicy='no-referrer'
+          className='inline-flex items-center gap-1 underline underline-offset-2'
+        >
+          Dubias
+          <ExternalLinkIcon aria-hidden size={12} />
+        </a>
+      }
       trigger={
         <PromptInputButton
           aria-label={t('Model fingerprint')}
@@ -174,51 +131,64 @@ function FingerprintDialog(props: FingerprintProps) {
         </PromptInputButton>
       }
       open={open}
-      onOpenChange={(next) => (next ? setOpen(true) : close())}
-      contentClassName='sm:max-w-md'
-      showCloseButton={query.isIdle}
+      onOpenChange={(next) => {
+        if (!next) run.reset()
+        setOpen(next)
+      }}
+      contentClassName='overflow-hidden sm:max-w-xl'
       bodyClassName='space-y-4 text-sm'
-      footer={
-        query.isIdle ? (
-          <Button type='button' onClick={start} disabled={props.disabled}>
-            {t('Start')}
-          </Button>
-        ) : (
-          <Button type='button' variant='outline' onClick={close}>
-            {query.isPending ? t('Stop') : t('Close')}
-          </Button>
-        )
-      }
+      footer={<Controls key={run.phase} run={run} disabled={props.disabled} />}
     >
       <dl className='grid grid-cols-[auto_1fr] gap-x-4 gap-y-1'>
         <dt className='text-muted-foreground'>{t('Model')}</dt>
         <dd className='break-all'>{props.model}</dd>
         <dt className='text-muted-foreground'>{t('Group')}</dt>
         <dd className='break-all'>
-          {query.data?.group || props.group || t('Default group')}
+          {run.quote?.group || props.group || t('Default group')}
         </dd>
       </dl>
-      <div aria-live='polite'>
-        {query.isPending && (
-          <LoadingState
-            inline
-            size='sm'
-            message={t('Samples collected {{completed}}/3', { completed })}
+      {preview && (
+        <FingerprintOptions
+          options={run.options}
+          change={run.setOptions}
+          invalid={run.invalid}
+        />
+      )}
+      <div aria-live='polite' className='space-y-3'>
+        {preview && run.quote && <FingerprintPrice quote={run.quote} />}
+        {preview && !run.quote && !run.invalid && !run.error && (
+          <LoadingState inline size='sm' message={t('Estimated cost')} />
+        )}
+        {!preview && (
+          <FingerprintProgress
+            progress={run.progress}
+            options={run.options}
+            finished={run.phase !== 'running'}
           />
         )}
-        {query.isError && (
-          <ErrorState
-            title={errorMessage(query.error)}
-            className='min-h-0 p-2 break-words'
+        {run.phase === 'stopped' && <p>{t('Stopped')}</p>}
+        {run.error != null && (
+          <RoundError
+            error={run.error}
+            retry={preview ? run.reset : undefined}
           />
         )}
-        {query.data && <Ranking result={query.data} />}
       </div>
-      <p className='text-muted-foreground text-xs'>
-        {t(
-          'Matches are estimates within the Dubias reference set and cannot confirm the model identity.'
+      <div className='text-muted-foreground space-y-1 text-xs'>
+        {preview && (
+          <p>
+            {t(
+              'Dubias sends three requests at normal rates. They may use different channels.'
+            )}
+          </p>
         )}
-      </p>
+        <p>{t('Sent requests may still be billed after stopping.')}</p>
+        <p>
+          {t(
+            'Matches are estimates within the Dubias reference set and cannot confirm the model identity.'
+          )}
+        </p>
+      </div>
     </Dialog>
   )
 }

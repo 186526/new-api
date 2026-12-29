@@ -11,17 +11,20 @@ import (
 // stopped accepting new requests.
 type Draining struct {
 	flag atomic.Bool
+	stop chan struct{}
 }
 
 func NewDraining() *Draining {
-	return &Draining{}
+	return &Draining{stop: make(chan struct{})}
 }
 
 // Begin marks the process as draining. From then on the readiness probe
 // answers 503 and new relay requests are refused with 503, while requests
 // already in flight keep running.
 func (d *Draining) Begin() {
-	d.flag.Store(true)
+	if !d.flag.Swap(true) && d.stop != nil {
+		close(d.stop)
+	}
 }
 
 func (d *Draining) IsDraining() bool {
@@ -51,6 +54,9 @@ func (d *Draining) RejectNewRequests() gin.HandlerFunc {
 				},
 			})
 			return
+		}
+		if c.Request.URL.Path == "/pg/dubias/run" {
+			c.Set("dubias_drain", (<-chan struct{})(d.stop))
 		}
 		c.Next()
 	}
