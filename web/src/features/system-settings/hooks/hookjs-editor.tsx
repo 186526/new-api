@@ -45,6 +45,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
+import { LifecycleEditor } from './components/lifecycle-editor'
+import { RuntimeLimits } from './components/runtime-limits'
 import { HookScriptEditor } from './hookjs-script-editor'
 import {
   appendHookScriptField,
@@ -56,6 +58,7 @@ import {
   updateHookScriptName,
   type HookScriptRule,
 } from './hookjs-setting'
+import { isLifecycle } from './lifecycle-examples'
 import { type ScriptCheck, useScriptChecks } from './use-script-checks'
 
 export type HookJSEditorProps<T extends FieldValues> = {
@@ -253,7 +256,8 @@ export function HookJSEditor<T extends FieldValues>(
       name={props.name}
       render={({ field, fieldState }) => {
         const parsed = parseHookSetting(draft)
-        const scriptRules = readHookScriptFields(draft)
+        const rules = readHookScriptFields(draft)
+        const scriptRules = rules.filter((rule) => !isLifecycle(rule.mode))
         const updateScript = (index: number, script: string) => {
           field.onChange(replaceHookScriptFields(draft, [{ index, script }]))
         }
@@ -320,6 +324,28 @@ export function HookJSEditor<T extends FieldValues>(
                 </a>
               </div>
             </div>
+            {parsed.valid && (
+              <>
+                <RuntimeLimits raw={draft} onChange={field.onChange} />
+                <LifecycleEditor raw={draft} onChange={field.onChange} />
+                {rules.map((rule) => {
+                  const check = checks[rule.index]
+                  if (!isLifecycle(rule.mode) || check?.status !== 'failed') {
+                    return null
+                  }
+                  return (
+                    <p
+                      key={rule.index}
+                      role='alert'
+                      className='text-destructive text-sm'
+                    >
+                      {rule.mode} · {rule.key} {check.line && `(${check.line})`}{' '}
+                      {check.message}
+                    </p>
+                  )
+                })}
+              </>
+            )}
             <FormControl>
               <JsonCodeEditor
                 name={field.name}
@@ -332,7 +358,7 @@ export function HookJSEditor<T extends FieldValues>(
                 className='min-h-56'
               />
             </FormControl>
-            {scriptRules.length > 0 ? (
+            {rules.length > 0 ? (
               <div className='space-y-3'>
                 {scriptRules.map((rule) => (
                   <HookRulePanel

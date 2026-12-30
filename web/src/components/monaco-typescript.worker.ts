@@ -24,7 +24,10 @@ import { createHookLanguageService } from './monaco-hook-types'
 
 function scopeOf(file: unknown): string {
   if (typeof file !== 'string') return ''
-  return /^file:\/\/\/hooks\/(global|user)\//.exec(file)?.[1] ?? ''
+  return (
+    /^file:\/\/\/hooks\/(global|user|lifecycle-[a-zA-Z]+)\//.exec(file)?.[1] ??
+    ''
+  )
 }
 
 // Each scope has its own TS program so global declarations never merge with

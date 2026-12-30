@@ -13,6 +13,8 @@ import (
 // usable path for the image.
 type imageOrigin struct {
 	kind, tool, path string
+	source           string
+	turn             int
 }
 
 func (origin imageOrigin) describe() string {

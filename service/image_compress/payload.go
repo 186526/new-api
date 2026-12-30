@@ -42,10 +42,17 @@ type cachedImage struct {
 	err error
 }
 
+type cacheKey struct {
+	digest                                          [32]byte
+	maxDimension, quality, minDimension, minBytesKB int
+	format                                          string
+	threshold                                       bool
+}
+
 type batch struct {
 	settings  s.Settings
 	fetch     Download
-	cache     map[[32]byte]cachedImage
+	cache     map[cacheKey]cachedImage
 	remaining int64
 }
 
@@ -53,6 +60,10 @@ type batch struct {
 // body means the original request can be reused. Call at most once per request
 // and only after checking channel policy and selecting the non-passthrough path.
 func Rewrite(ctx context.Context, settings s.Settings, format types.RelayFormat, raw []byte, fetch Download) ([]byte, Stats, error) {
+	return (*Policy)(nil).Rewrite(ctx, settings, format, raw, fetch)
+}
+
+func (policy *Policy) Rewrite(ctx context.Context, settings s.Settings, format types.RelayFormat, raw []byte, fetch Download) ([]byte, Stats, error) {
 	if !settings.Enabled {
 		return nil, Stats{}, nil
 	}
@@ -71,11 +82,16 @@ func Rewrite(ctx context.Context, settings s.Settings, format types.RelayFormat,
 	if len(raw) > (workBudget-codecOverhead)/3 {
 		return rewriteFailure(settings, Stats{}, ErrImageLimit)
 	}
-	processor := batch{settings: settings, fetch: fetch, cache: make(map[[32]byte]cachedImage), remaining: workBudget - 3*int64(len(raw))}
+	root := gjson.ParseBytes(raw)
+	overrides, skip, err := policy.compression(root, format)
+	if err != nil || skip {
+		return nil, Stats{}, err
+	}
+	processor := batch{settings: settings, fetch: fetch, cache: make(map[cacheKey]cachedImage), remaining: workBudget - 3*int64(len(raw))}
 	stats := Stats{}
 	var patches []replacement
 	var failure error
-	collectSlots(gjson.ParseBytes(raw), format, func(slot imageSlot) bool {
+	collectSlots(root, format, func(slot imageSlot) bool {
 		if slot.remote() && !settings.CompressRemoteURLs {
 			return true
 		}
@@ -85,6 +101,16 @@ func Rewrite(ctx context.Context, settings s.Settings, format types.RelayFormat,
 				failure = ErrImageLimit
 			}
 			return false
+		}
+		if overrides != nil {
+			processor.settings = settings
+			if override, ok := overrides[slot.value.Index]; ok {
+				if !override.Enabled {
+					stats.Skipped++
+					return true
+				}
+				processor.settings = override
+			}
 		}
 		result, err := processor.encode(ctx, slot)
 		if err != nil {
@@ -188,7 +214,7 @@ func (processor *batch) encode(ctx context.Context, slot imageSlot) (encoded, er
 	}
 	value, mime := slot.value.Str, slot.media.Str
 	if slot.remote() {
-		key, err := imageKey(ctx, "url\x00", "", value)
+		key, err := processor.imageKey(ctx, "url\x00", "", value)
 		if err != nil {
 			return encoded{}, err
 		}
@@ -228,7 +254,7 @@ func (processor *batch) encode(ctx context.Context, slot imageSlot) (encoded, er
 		return encoded{}, ErrImageLimit
 	}
 	// Hash the payload first so repeated inline images need no second decoding.
-	key, err := imageKey(ctx, "base64\x00", mime, value)
+	key, err := processor.imageKey(ctx, "base64\x00", mime, value)
 	if err != nil {
 		return encoded{}, err
 	}
@@ -263,6 +289,14 @@ func (processor *batch) encode(ctx context.Context, slot imageSlot) (encoded, er
 	return processor.encodeBinary(ctx, key, raw[:total], mime)
 }
 
+func (processor *batch) imageKey(ctx context.Context, domain, mime, value string) (cacheKey, error) {
+	settings := processor.settings
+	digest, err := imageKey(ctx, domain, mime, value)
+	return cacheKey{digest: digest, maxDimension: settings.MaxDimension, quality: settings.JPEGQuality,
+		minDimension: settings.MinDimension, minBytesKB: settings.MinBytesKB, format: settings.TargetFormat,
+		threshold: settings.ThresholdEnabled}, err
+}
+
 func imageKey(ctx context.Context, domain, mime, value string) ([32]byte, error) {
 	hash := sha256.New()
 	for _, field := range []string{domain, mime, "\x00", value} {
@@ -280,7 +314,7 @@ func imageKey(ctx context.Context, domain, mime, value string) ([32]byte, error)
 	return key, nil
 }
 
-func (processor *batch) encodeBinary(ctx context.Context, key [32]byte, raw []byte, mime string) (encoded, error) {
+func (processor *batch) encodeBinary(ctx context.Context, key cacheKey, raw []byte, mime string) (encoded, error) {
 	result, err := compress(ctx, processor.settings, raw, mime, processor.remaining-int64(cap(raw)-len(raw)))
 	processor.remaining -= int64(cap(result.data))
 	processor.cache[key] = cachedImage{encoded: result, err: err}

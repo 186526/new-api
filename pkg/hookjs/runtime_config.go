@@ -7,6 +7,9 @@ import (
 
 // Config controls one Hook runtime. Zero values select the production defaults.
 type Config struct {
+	inputLimit  int
+	actions     int
+	memory      int
 	Timeout     time.Duration
 	PoolSize    int
 	IdleTimeout time.Duration

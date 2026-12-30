@@ -53,6 +53,7 @@ func (r *Registry) RoutingErrors() map[string]string {
 	defer r.mu.RUnlock()
 	errorsCopy := make(map[string]string, len(r.routingErrors))
 	maps.Copy(errorsCopy, r.routingErrors)
+	maps.Copy(errorsCopy, r.factoryErrors)
 	return errorsCopy
 }
 
@@ -73,6 +74,7 @@ func (r *Registry) RoutingStatus() RoutingStatus {
 	defer r.mu.RUnlock()
 	errorsCopy := make(map[string]string, len(r.routingErrors))
 	maps.Copy(errorsCopy, r.routingErrors)
+	maps.Copy(errorsCopy, r.factoryErrors)
 	return RoutingStatus{
 		Generation:  r.generation.Load(),
 		LastRebuild: r.lastRebuild,

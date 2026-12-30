@@ -8,6 +8,7 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/pkg/hookjs"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relaykit/dto"
@@ -69,7 +70,7 @@ func estimateAutoReasoningScale(metric, model string, meta *types.TokenCountMeta
 	return tokenkit.Count(model, meta.CombineText) + 3 + meta.ToolsCount*8 + (meta.MessagesCount+meta.NameCount)*3 + images*850
 }
 
-func autoReasoningIntent(info *relaycommon.RelayInfo, model string) (reasoning.Intent, []types.ConversionDiagnostic, error) {
+func autoReasoningIntent(ctx *gin.Context, info *relaycommon.RelayInfo, model string) (reasoning.Intent, []types.ConversionDiagnostic, error) {
 	meta := info.AutoReasoning
 	if meta == nil {
 		return reasoning.Intent{}, nil, nil
@@ -96,6 +97,14 @@ func autoReasoningIntent(info *relaycommon.RelayInfo, model string) (reasoning.I
 		return reasoning.Intent{}, nil, err
 	}
 	decision := meta.Rules.Resolve(explicit, meta.Scale)
+	if hookjs.Enabled("reasoning") && !info.RequestPolicyFrozen() {
+		policy := reasoningPolicy{info: info, model: model, explicit: explicit, native: decision}
+		decision, err = policy.decide(ctx)
+		if err != nil {
+			meta.Reason = "hook_rejected"
+			return reasoning.Intent{}, nil, err
+		}
+	}
 	meta.Reason = decision.Reason
 	meta.Conflict = decision.Reason
 	meta.PolicyEffort = string(decision.TargetEffort)

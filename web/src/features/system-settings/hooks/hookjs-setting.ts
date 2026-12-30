@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { LifecycleSettings } from './lifecycle-settings'
+
 export type ParsedHookSetting = {
   scriptErrors: string[]
   fields: unknown[]
@@ -67,7 +69,7 @@ export function parseHookSetting(raw: string): ParsedHookSetting {
 
 type RawHookField = {
   key: string
-  path: string
+  path?: string
   mode: string
   script?: unknown
 }
@@ -105,7 +107,7 @@ function isHookScriptField(rule: unknown): rule is RawHookField {
   const { key, path, mode } = rule as RawHookField
   return (
     typeof key === 'string' &&
-    typeof path === 'string' &&
+    (path === undefined || typeof path === 'string') &&
     typeof mode === 'string'
   )
 }
@@ -120,7 +122,7 @@ export function readHookScriptFields(raw: string): HookScriptRule[] {
       {
         index,
         key: rule.key,
-        path: rule.path,
+        path: rule.path ?? '',
         mode: rule.mode,
         script: rule.script,
       },
@@ -128,9 +130,9 @@ export function readHookScriptFields(raw: string): HookScriptRule[] {
   })
 }
 
-type HookDocument = { fields?: unknown[] }
+type HookDocument = LifecycleSettings & { fields?: unknown[] }
 
-function readDocument(raw: string): HookDocument | null {
+export function readDocument(raw: string): HookDocument | null {
   if (!raw.trim()) {
     return {}
   }

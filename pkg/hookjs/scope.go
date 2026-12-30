@@ -107,5 +107,8 @@ func ScopeTimeout(scope Scope) time.Duration {
 	if scope.IsUser() {
 		return UserCallBudget
 	}
+	if timeout := activeLimits().AdminTimeout; timeout > 0 {
+		return time.Duration(timeout) * time.Millisecond
+	}
 	return DefaultTimeout
 }

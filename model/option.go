@@ -506,6 +506,7 @@ func updateOptionMap(key string, value string) (err error) {
 	if handleConfigUpdate(key, value) {
 		if key == "global.hookjs" {
 			// Saved Hook scripts skip the reload interval on the next request.
+			hookjs.SyncPluginEngine(value)
 			hookjs.BumpEpoch()
 		}
 		return nil // 已由配置系统处理

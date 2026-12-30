@@ -18,6 +18,7 @@ import (
 	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/logger"
 	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/hookjs"
 	"github.com/186526/new-api/pkg/jsplugin"
 	"github.com/186526/new-api/plugins"
 	"github.com/186526/new-api/setting"
@@ -177,6 +178,12 @@ func ListTaskPlugins(c *gin.Context) {
 		}
 	}
 
+	for _, key := range jsplugin.DefaultRegistry.FailedFactories() {
+		keys[key] = struct{}{}
+		if _, loaded := factory[key]; !loaded {
+			factory[key] = jsplugin.Meta{Key: key, Name: key}
+		}
+	}
 	runtimeErrors := jsplugin.DefaultRegistry.RoutingErrors()
 	taskPluginSyncState.Lock()
 	maps.Copy(runtimeErrors, taskPluginSyncState.errors)
@@ -740,6 +747,7 @@ func syncTaskPluginsOnceContext(ctx context.Context) error {
 		)
 		return syncErr
 	}
+	jsplugin.DefaultRegistry.RefreshFactories(hookjs.PluginEngine() == "quickjs_worker", plugins.Source)
 	databasePlugins := databaseSnapshot.Plugins
 	sort.Slice(databasePlugins, func(i, j int) bool { return databasePlugins[i].Key < databasePlugins[j].Key })
 	currentOverrides := jsplugin.DefaultRegistry.OverridePlugins()
@@ -757,7 +765,8 @@ func syncTaskPluginsOnceContext(ctx context.Context) error {
 	seen := make(map[string]bool, len(databasePlugins))
 	for _, plugin := range databasePlugins {
 		seen[plugin.Key] = true
-		if current := currentOverrides[plugin.Key]; current != nil && taskPluginSyncState.hashes[plugin.Key] == plugin.SourceHash {
+		if current := currentOverrides[plugin.Key]; current != nil && taskPluginSyncState.hashes[plugin.Key] == plugin.SourceHash &&
+			current.Engine.Sandboxed() == (hookjs.PluginEngine() == "quickjs_worker") {
 			nextOverrides = append(nextOverrides, current)
 			nextHashes[plugin.Key] = plugin.SourceHash
 			logger.LogDebug(

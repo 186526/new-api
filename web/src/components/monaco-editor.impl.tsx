@@ -31,6 +31,7 @@ import type {
   HookScope,
 } from './monaco-editor'
 import EditorWorker from './monaco-editor.worker?worker'
+import { lifecycleDeclarations } from './monaco-hook-types'
 import JsonWorker from './monaco-json.worker?worker'
 import TypeScriptWorker from './monaco-typescript.worker?worker'
 
@@ -61,6 +62,7 @@ defaults.setDiagnosticsOptions({
   noSyntaxValidation: false,
 })
 
+const scopeTypes = { global: globalTypes, user: userTypes }
 let nextScript = 0
 const libraries = new Map<
   HookScope,
@@ -77,7 +79,10 @@ function useDeclaration(scope?: HookScope): void {
   useEffect(() => {
     if (!scope) return
     const uri = `${hookDirectory(scope)}types.${scope}.d.ts`
-    const content = scope === 'global' ? globalTypes : userTypes
+    const content =
+      scope !== 'global' && scope !== 'user'
+        ? lifecycleDeclarations(globalTypes, scope.slice('lifecycle-'.length))
+        : scopeTypes[scope]
     const library = libraries.get(scope) ?? {
       users: 0,
       registration: defaults.addExtraLib(content, uri),

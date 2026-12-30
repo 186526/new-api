@@ -9147,6 +9147,18 @@
     "Unconfirmed": "未确认",
     "{{value}} valid numbers": "{{value}} 个有效数字",
     "Full screen": "全屏编辑",
-    "Exit full screen": "退出全屏"
+    "Exit full screen": "退出全屏",
+    "Action limit": "动作上限",
+    "Admin memory (MiB)": "管理员内存 (MiB)",
+    "Admin timeout (ms)": "管理员超时 (毫秒)",
+    "Enter a unique script name": "请输入未使用的脚本名称",
+    "Hook lifecycle": "Hook 执行时机",
+    "Input limit (bytes)": "输入上限 (字节)",
+    "On script error": "执行失败时",
+    "Plugin runtime": "插件运行环境",
+    "Save Hook": "保存脚本",
+    "Script name": "脚本名称",
+    "User memory (MiB)": "用户内存 (MiB)",
+    "User timeout (ms)": "用户超时 (毫秒)"
   }
 }

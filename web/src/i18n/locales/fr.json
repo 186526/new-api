@@ -9151,6 +9151,18 @@
     "Unconfirmed": "Non confirmé",
     "{{value}} valid numbers": "{{value}} nombres valides",
     "Full screen": "Plein écran",
-    "Exit full screen": "Quitter le plein écran"
+    "Exit full screen": "Quitter le plein écran",
+    "Action limit": "Nombre maximal d’actions",
+    "Admin memory (MiB)": "Mémoire admin (Mio)",
+    "Admin timeout (ms)": "Délai admin (ms)",
+    "Enter a unique script name": "Saisissez un nom de script unique",
+    "Hook lifecycle": "Étape du Hook",
+    "Input limit (bytes)": "Limite d’entrée (octets)",
+    "On script error": "En cas d’erreur du script",
+    "Plugin runtime": "Moteur des extensions",
+    "Save Hook": "Enregistrer le Hook",
+    "Script name": "Nom du script",
+    "User memory (MiB)": "Mémoire utilisateur (Mio)",
+    "User timeout (ms)": "Délai utilisateur (ms)"
   }
 }

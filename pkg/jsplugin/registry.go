@@ -13,6 +13,7 @@ type Registry struct {
 	mu              sync.RWMutex
 	shared          bool
 	factory         map[string]*LoadedPlugin
+	factoryErrors   map[string]string
 	override        map[string]*LoadedPlugin
 	activeOverride  map[string]*LoadedPlugin
 	disabledFactory map[string]struct{}
@@ -73,6 +74,7 @@ func (r *Registry) Register(source string, options Options) (*LoadedPlugin, erro
 }
 
 func (r *Registry) RegisterFactory(source string, options Options) (*LoadedPlugin, error) {
+	options.builtin = true
 	return r.register(source, options, true)
 }
 
@@ -99,6 +101,9 @@ func (r *Registry) register(source string, options Options, factory bool) (*Load
 	if rejection := routingErrors[plugin.Meta.Key]; rejection != "" {
 		r.recordRebuildFailure(errors.New(rejection))
 		return nil, fmt.Errorf("%s", rejection)
+	}
+	if factory {
+		delete(r.factoryErrors, plugin.Meta.Key)
 	}
 	r.factory = factoryPlugins
 	r.override = overridePlugins

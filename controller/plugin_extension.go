@@ -16,6 +16,7 @@ import (
 	"github.com/186526/new-api/pkg/jsplugin"
 	"github.com/186526/new-api/pluginkit"
 	"github.com/186526/new-api/relay/channel/advancedcustom"
+	"github.com/186526/new-api/relay/requestplugin"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
@@ -270,6 +271,8 @@ func sampleExtension(ctx context.Context, plugin *pluginkit.LoadedPlugin, stage 
 	case "reply":
 		return plugin.CallReply(ctx, stage, false, []pluginkit.ReplyOutput{{Text: string(body), Final: true}})
 	default:
-		return plugin.CallTransform(ctx, stage, pluginkit.TransformRequest{Body: body})
+		request, media := requestplugin.TransformRequest(body)
+		stage.Media = media
+		return plugin.CallTransform(ctx, stage, request)
 	}
 }

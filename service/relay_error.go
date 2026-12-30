@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/logger"
 	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/hookjs"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/setting/operation_setting"
@@ -63,6 +65,28 @@ func inboundRequestCanceled(c *gin.Context) bool {
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
+	decision := nativeRelayRetry(c, err, retryTimes)
+	if decision.Action != "retry" || !hookjs.Enabled("retry") {
+		return decision
+	}
+	input := gin.H{"model": c.GetString("original_model"), "group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "status": err.StatusCode, "attempt": max(1, common.RetryTimes-retryTimes+1)}
+	var result struct{ Action string }
+	apply, runErr := hookjs.Decide(c, "retry", input, func(raw json.RawMessage) error {
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return err
+		}
+		if result.Action != "skip" && result.Action != "default" {
+			return hookjs.ErrInvalidResult
+		}
+		return nil
+	})
+	if runErr != nil || apply && result.Action == "skip" {
+		return PolicyDecision{Action: "stop", Reason: "hook_retry_stopped", Source: "hook"}
+	}
+	return decision
+}
+
+func nativeRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}

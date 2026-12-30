@@ -20,6 +20,18 @@ func newScriptRuntimeForScope(ctx context.Context, source string, name string, f
 	if level == ScopeUser {
 		config = Config{Timeout: UserTimeout, PoolSize: UserPoolSize, IdleTimeout: UserIdleTimeout}
 	}
+	limits, ok := ctx.Value(limitsKey{}).(Limits)
+	if !ok {
+		limits = activeLimits()
+	}
+	timeout, memory := limits.AdminTimeout, limits.AdminMemory
+	if level == ScopeUser {
+		timeout, memory = limits.UserTimeout, limits.UserMemory
+	}
+	if timeout > 0 {
+		config.Timeout = time.Duration(timeout) * time.Millisecond
+	}
+	config.inputLimit, config.actions, config.memory = limits.Input, limits.Actions, memory
 	runtime, err := newRuntimeAt(ctx, source, config, level, compileOnly)
 	if err != nil {
 		return nil, err
@@ -57,6 +69,16 @@ func newRuntimeAt(ctx context.Context, source string, config Config, level Scope
 	factory, err := bundle.factory(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if normalized.memory != 0 {
+		if limited, ok := factory.(interface {
+			memoryFactory(context.Context, int) (runnerFactory, error)
+		}); ok {
+			factory, err = limited.memoryFactory(ctx, normalized.memory)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if compileOnly {
 		if asCompileOnly, ok := factory.(interface {

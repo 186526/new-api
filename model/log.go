@@ -345,6 +345,7 @@ var consumeLogsRecorded atomic.Int64
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
 	consumeLogsRecorded.Add(1)
+	params.annotateFinish(c)
 	username := c.GetString("username")
 	channelName := ""
 	if appmetrics.Enabled() {

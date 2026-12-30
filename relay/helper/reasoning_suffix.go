@@ -20,7 +20,7 @@ import (
 // synced here because info.Request is the original, not that copy. Explicit
 // model modifiers override request fields; mapped-model modifiers override
 // origin-model modifiers. Pass-through (global or channel) is a no-op so the
-// request body stays byte-identical. c is used only to correlate diagnostics.
+// request body stays byte-identical.
 func ApplyReasoningModelSuffix(c *gin.Context, info *relaycommon.RelayInfo, outbound ...dto.Request) error {
 	if info == nil {
 		return nil
@@ -79,7 +79,7 @@ func ApplyReasoningModelSuffix(c *gin.Context, info *relaycommon.RelayInfo, outb
 			info.AutoReasoning.Reason, info.AutoReasoning.Effort = "model_modifier", ""
 		}
 	} else {
-		intent, automaticDiagnostics, err := autoReasoningIntent(info, selected.base)
+		intent, automaticDiagnostics, err := autoReasoningIntent(c, info, selected.base)
 		if err != nil {
 			return reasoning.AsClientError(err)
 		}

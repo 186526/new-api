@@ -33,7 +33,7 @@ func hookToolAllowed(user bool, policy user_hook.Setting, name string) bool {
 }
 
 func requestHookContext(c *gin.Context, item hookScope, body []byte) (context.Context, context.CancelFunc) {
-	budget := hookCallTimeout
+	budget := max(hookCallTimeout, hookjs.ScopeTimeout(item.scope))
 	if item.user {
 		budget = hookjs.UserCallBudget
 	}

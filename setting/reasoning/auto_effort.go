@@ -80,7 +80,7 @@ func ParseAutoEffortOption(raw string) (*AutoEffortRules, error) {
 	return compileAutoEffort(policy)
 }
 
-func validAutoEffort(effort kit.Effort) bool {
+func ValidAutoEffort(effort kit.Effort) bool {
 	return slices.Contains([]kit.Effort{kit.EffortNone, kit.EffortMinimal, kit.EffortLow, kit.EffortMedium, kit.EffortHigh, kit.EffortXHigh}, effort)
 }
 
@@ -93,12 +93,12 @@ func compileAutoEffort(policy AutoEffortPolicy) (*AutoEffortRules, error) {
 	default:
 		return nil, fmt.Errorf("invalid conflict_policy")
 	}
-	if len(policy.Tiers) < 1 || len(policy.Tiers) > 6 || !validAutoEffort(policy.OverflowEffort) {
+	if len(policy.Tiers) < 1 || len(policy.Tiers) > 6 || !ValidAutoEffort(policy.OverflowEffort) {
 		return nil, fmt.Errorf("specify one to six tiers and a valid overflow_effort")
 	}
 	previous := 0
 	for i, tier := range policy.Tiers {
-		if tier.MaxScale <= previous || tier.MaxScale > 1_000_000_000 || !validAutoEffort(tier.Effort) {
+		if tier.MaxScale <= previous || tier.MaxScale > 1_000_000_000 || !ValidAutoEffort(tier.Effort) {
 			return nil, fmt.Errorf("tiers.%d requires a strictly increasing max_scale and a valid effort", i)
 		}
 		previous = tier.MaxScale
@@ -194,8 +194,22 @@ type AutoEffortDecision struct {
 	Applied         bool
 }
 
+func (rules *AutoEffortRules) MarshalJSON() ([]byte, error) {
+	return json.Marshal(rules.policy)
+}
+
 func (rules *AutoEffortRules) Resolve(explicit kit.Intent, scale int) AutoEffortDecision {
 	goal, tier := rules.Tier(scale)
+	return rules.resolve(explicit, scale, goal, tier)
+}
+
+// ResolveGoal applies the same conflict and explicit-disable settings to a
+// validated custom goal as to a native tier.
+func (rules *AutoEffortRules) ResolveGoal(explicit kit.Intent, scale int, goal kit.Effort) AutoEffortDecision {
+	return rules.resolve(explicit, scale, goal, 0)
+}
+
+func (rules *AutoEffortRules) resolve(explicit kit.Intent, scale int, goal kit.Effort, tier int) AutoEffortDecision {
 	current := kit.EffectiveEffort(explicit)
 	decision := AutoEffortDecision{
 		Scale: scale, Tier: tier, TargetEffort: goal,

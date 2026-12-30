@@ -36,7 +36,7 @@ import { Button } from './ui/button'
 
 type MonacoEditorLanguage = 'javascript' | 'json' | 'typescript'
 
-export type HookScope = 'global' | 'user'
+export type HookScope = 'global' | 'user' | `lifecycle-${string}`
 
 type MonacoEditorMarker = {
   line: number

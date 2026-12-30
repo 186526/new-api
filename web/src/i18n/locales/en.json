@@ -9152,6 +9152,18 @@
     "Unconfirmed": "Unconfirmed",
     "{{value}} valid numbers": "{{value}} valid numbers",
     "Full screen": "Full screen",
-    "Exit full screen": "Exit full screen"
+    "Exit full screen": "Exit full screen",
+    "Action limit": "Action limit",
+    "Admin memory (MiB)": "Admin memory (MiB)",
+    "Admin timeout (ms)": "Admin timeout (ms)",
+    "Enter a unique script name": "Enter a unique script name",
+    "Hook lifecycle": "Hook lifecycle",
+    "Input limit (bytes)": "Input limit (bytes)",
+    "On script error": "On script error",
+    "Plugin runtime": "Plugin runtime",
+    "Save Hook": "Save Hook",
+    "Script name": "Script name",
+    "User memory (MiB)": "User memory (MiB)",
+    "User timeout (ms)": "User timeout (ms)"
   }
 }

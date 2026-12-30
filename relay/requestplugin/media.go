@@ -246,10 +246,16 @@ func (items attachments) FetchBody(string) (io.Reader, int64, error) {
 
 func transformRequest(raw []byte) (pluginkit.TransformRequest, attachments) {
 	view, items := scanMedia(raw)
-	req := pluginkit.TransformRequest{Body: view, Headers: map[string]string{}}
+	req := pluginkit.TransformRequest{Body: view, Headers: map[string]string{}, Summary: Summary(view)}
 	for index, item := range items {
 		width, height := item.dimensions()
 		req.Media = append(req.Media, pluginkit.TransformMedia{Index: index, Path: item.path, MimeType: item.mime, Bytes: item.size(), Width: width, Height: height})
 	}
 	return req, items
+}
+
+// TransformRequest builds the same media-safe input for an editor preview
+// and the live transform pipeline.
+func TransformRequest(raw []byte) (pluginkit.TransformRequest, pluginkit.MediaSource) {
+	return transformRequest(raw)
 }

@@ -50,6 +50,7 @@ type wasiRuntimeFactory struct {
 }
 
 type wasiRuntimeLoader struct {
+	custom      map[uint32]*wasiRuntimeFactory
 	cache       wazero.CompilationCache
 	mu          sync.Mutex
 	runtime     *wasiRuntimeFactory
@@ -87,6 +88,20 @@ func globalWASIFactory(ctx context.Context, memoryPages uint32) (runnerFactory, 
 	defer wasiLoader.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if memoryPages != DefaultMemoryLimitPages && memoryPages != UserQuickJSMemoryPages {
+		if factory := wasiLoader.custom[memoryPages]; factory != nil {
+			return factory, nil
+		}
+		factory, err := wasiLoader.compile(ctx, memoryPages, quickjsWASM)
+		if err != nil {
+			return nil, err
+		}
+		if wasiLoader.custom == nil {
+			wasiLoader.custom = make(map[uint32]*wasiRuntimeFactory)
+		}
+		wasiLoader.custom[memoryPages] = factory
+		return factory, nil
 	}
 	target := &wasiLoader.runtime
 	if memoryPages == UserQuickJSMemoryPages {
@@ -587,4 +602,8 @@ func (r *wasiRuntime) close(ctx context.Context) error {
 		_, _ = destroy.Call(ctx)
 	}
 	return r.module.Close(ctx)
+}
+
+func (*wasiRuntimeFactory) memoryFactory(ctx context.Context, mib int) (runnerFactory, error) {
+	return globalWASIFactory(ctx, uint32(mib)*16)
 }

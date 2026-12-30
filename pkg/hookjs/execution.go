@@ -109,7 +109,7 @@ func (r *Runtime) dispatch(ctx context.Context, event ScriptCall) ([]byte, error
 		input.Body = nil
 	}
 	if event.Kind == "request" || event.Kind == "response" {
-		ctx = context.WithValue(ctx, lazyViewKey{}, &lazyView{route: input.Route, raw: event.Body, response: event.Kind == "response"})
+		ctx = context.WithValue(ctx, lazyViewKey{}, &lazyView{limit: r.config.inputLimit, route: input.Route, raw: event.Body, response: event.Kind == "response"})
 	}
 	encoded, err := json.Marshal(input)
 	if err != nil {

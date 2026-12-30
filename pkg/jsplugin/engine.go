@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pluginkit"
 	"github.com/MoeForge/moejs"
 )
 
@@ -87,6 +88,7 @@ func newHookError(hook, rawMessage string, wrapped error) *HookError {
 var forbiddenSyntax = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_$])(async|await|import)([^A-Za-z0-9_$]|$)`)
 
 type Options struct {
+	builtin      bool
 	Key          string
 	Version      string
 	Timeout      time.Duration
@@ -98,6 +100,7 @@ type Options struct {
 }
 
 type Engine struct {
+	sandbox pluginkit.Sandbox
 	key     string
 	version string
 	timeout time.Duration
@@ -155,17 +158,6 @@ func Compile(source string, options Options) (*Engine, error) {
 		return nil, fmt.Errorf("unsupported plugin syntax %q: plugins must be synchronous and cannot import modules", strings.TrimSpace(match))
 	}
 
-	// The compiler never reads files, so a sourceMappingURL comment in
-	// untrusted source stays inert.
-	module, err := moejs.Compile(options.Key+".js", source)
-	if err != nil {
-		return nil, fmt.Errorf("compile plugin: %w", err)
-	}
-	// export ... from has no import keyword; the host links no modules.
-	if requests := module.Requests(); len(requests) > 0 {
-		return nil, fmt.Errorf("unsupported plugin syntax: re-export from %q: plugins must be synchronous and cannot import modules", requests[0])
-	}
-
 	timeout := options.Timeout
 	if timeout <= 0 {
 		timeout = DefaultCallTimeout
@@ -181,13 +173,40 @@ func Compile(source string, options Options) (*Engine, error) {
 		timeout:     timeout,
 		now:         now,
 		log:         options.Log,
-		module:      module,
 		concurrency: max(options.Concurrency, 0),
 		maxParked:   max(options.MaxParked, 0),
 		idlePool:    max(options.IdlePoolSize, 0),
 		hooks:       make(map[hookKey]moejs.Hook),
 		exports:     make(map[string]struct{}),
 	}
+	sandbox, err := pluginkit.NewSandbox(source, timeout, options.builtin)
+	if err != nil {
+		return nil, err
+	}
+	if sandbox != nil {
+		engine.sandbox = sandbox
+		engine.module, err = pluginkit.SandboxUtilityModule()
+		if err != nil {
+			return nil, err
+		}
+		engine.exports, err = pluginkit.SandboxExports(sandbox, pluginMemoryLimit())
+		if err != nil {
+			return nil, err
+		}
+		return engine, nil
+	}
+	// The compiler never reads files, so a sourceMappingURL comment in
+	// untrusted source stays inert.
+	module, err := moejs.Compile(options.Key+".js", source)
+	if err != nil {
+		return nil, fmt.Errorf("compile plugin: %w", err)
+	}
+	// export ... from has no import keyword; the host links no modules.
+	if requests := module.Requests(); len(requests) > 0 {
+		return nil, fmt.Errorf("unsupported plugin syntax: re-export from %q: plugins must be synchronous and cannot import modules", requests[0])
+	}
+
+	engine.module = module
 	instance, err := engine.newRuntime(context.Background())
 	if err != nil {
 		return nil, err
@@ -209,6 +228,13 @@ func (e *Engine) Export(ctx context.Context, exportName string) (any, error) {
 		return nil, err
 	}
 	defer e.releaseCallSlot()
+	if e.sandbox != nil {
+		if !e.HasExport(exportName) {
+			return nil, fmt.Errorf("plugin export %q not found", exportName)
+		}
+		result, _, err := pluginkit.SandboxExport(ctx, e.sandbox, exportName, pluginMemoryLimit())
+		return result, err
+	}
 
 	instance, err := e.getRuntime(ctx)
 	if err != nil {
@@ -260,6 +286,12 @@ func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members
 		return false, err
 	}
 	defer e.releaseCallSlot()
+	if e.sandbox != nil {
+		if !e.HasExport(exportName) {
+			return false, nil
+		}
+		return pluginkit.SandboxCallable(ctx, e.sandbox, append([]string{exportName}, members...), pluginMemoryLimit())
+	}
 	hook, err := e.hook(exportName, members)
 	if err != nil {
 		return false, nil
@@ -300,6 +332,9 @@ func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members
 // copy ParseJSON makes, and strings of the call's result may share them, so
 // the caller must never change them once passed.
 type RawJSON []byte
+
+// MarshalJSON preserves ordered protocol objects sent through the worker pipe.
+func (value RawJSON) MarshalJSON() ([]byte, error) { return json.RawMessage(value).MarshalJSON() }
 
 // Call invokes one named module export and returns its JSON-compatible value.
 func (e *Engine) Call(ctx context.Context, exportName string, args ...any) (result any, err error) {
@@ -393,6 +428,9 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 	call := &runtimeCall{engine: e, ctx: ctx, holdsSlot: true}
 	// utils.fetch may lend the slot out; return what the call holds now.
 	defer call.release()
+	if e.sandbox != nil {
+		return call.runSandbox(opts, append([]string{exportName}, members...), args)
+	}
 
 	hook, err := e.hook(exportName, members)
 	if err != nil {

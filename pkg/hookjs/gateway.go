@@ -71,6 +71,9 @@ func (f HookField) fieldKind() string {
 }
 
 func canonicalMode(mode string) string {
+	if IsLifecycle(mode) {
+		return mode
+	}
 	switch strings.TrimSpace(mode) {
 	case ModeResponse:
 		return ModeResponse
@@ -119,12 +122,18 @@ func channelScopedField(field HookField) bool {
 }
 
 type scriptConfig struct {
-	Fields []scriptField   `json:"fields"`
-	Size   int             `json:"size"`
-	Config json.RawMessage `json:"config"`
+	Lifecycle map[string]Binding `json:"lifecycle"`
+	Runtime   Limits             `json:"runtime"`
+	Fields    []scriptField      `json:"fields"`
+	Size      int                `json:"size"`
+	Config    json.RawMessage    `json:"config"`
 }
 
 type scriptSet struct {
+	gateway  bool
+	limits   Limits
+	bindings map[string]Binding
+	versions map[string]string
 	runtimes map[string]*Runtime
 	// fields keeps the parsed entry beside its runtime, so the upstream Hooks
 	// can tell a request field from a channel-bound upstream one.
@@ -240,6 +249,9 @@ func ParseScripts(raw string) (map[string]string, error) {
 			}
 		}
 		sources[key] = parsedSource
+	}
+	if err := config.validateBindings(sources); err != nil {
+		return nil, err
 	}
 	return sources, nil
 }
@@ -378,6 +390,9 @@ func publishHookScriptsChecked(sources map[string]string, raw string) error {
 		return ErrRuntimeNotBundled
 	}
 	previous := activeScripts.Swap(compiled)
+	if previous != nil && (previous.limits.UserMemory != compiled.limits.UserMemory || previous.limits.UserTimeout != compiled.limits.UserTimeout || previous.limits.Input != compiled.limits.Input || previous.limits.Actions != compiled.limits.Actions) {
+		ProcessUserRegistry().CloseAll()
+	}
 	if previous != nil {
 		closeScriptSet(previous)
 	}
@@ -425,11 +440,11 @@ func Select(model string, key string) string {
 		return ""
 	}
 	key = strings.TrimSpace(key)
-	if _, ok := scripts.runtimes[key]; ok {
+	if _, ok := scripts.runtimes[key]; ok && !IsLifecycle(scripts.fields[key].Mode) {
 		return key
 	}
 	model = strings.TrimSpace(model)
-	if _, ok := scripts.runtimes[model]; ok {
+	if _, ok := scripts.runtimes[model]; ok && !IsLifecycle(scripts.fields[model].Mode) {
 		return model
 	}
 	if _, ok := scripts.runtimes[""]; ok {

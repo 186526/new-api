@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 
+import { AdminHookScriptsSection } from '../hooks/components/admin-hook-scripts-section'
 import { createSectionRegistry } from '../utils/section-registry'
 import { ChannelHealthSection } from './channel-health-section'
 import type { RequestPolicySettings } from './defaults'
@@ -33,10 +34,16 @@ function ImageCompressionPolicy(props: { settings: RequestPolicySettings }) {
     [props.settings]
   )
   return (
-    <ImageCompressionSection
-      defaultValues={values}
-      passthrough={props.settings['global.pass_through_request_enabled']}
-    />
+    <>
+      <ImageCompressionSection
+        defaultValues={values}
+        passthrough={props.settings['global.pass_through_request_enabled']}
+      />
+      <AdminHookScriptsSection
+        defaultValues={{ 'global.hookjs': props.settings['global.hookjs'] }}
+        events={['imageCompression', 'imageEviction', 'media']}
+      />
+    </>
   )
 }
 

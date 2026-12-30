@@ -21,6 +21,74 @@
 
 管理员脚本保存在 `global.hookjs` 的 `fields[].script`。保存接口会先编译规则，再写入配置。在线编辑器加载 `types.global.d.ts` 或 `types.user.d.ts`，外部编辑器也使用相同权限的声明文件。
 
+## 为原生功能绑定管理员脚本
+
+超级管理员可以在自动推理强度、图片压缩或历史图片淘汰设置中启用原生功能，再选择、编辑和试运行对应脚本。网关 Hook 的全局编辑器还提供媒体、工具、路由和响应规则。脚本保存在 `global.hookjs.fields`，绑定保存在同一个配置的 `lifecycle`。留空或解除绑定后，Go 直接使用原有决策。保存脚本本身不会启用生命周期。
+
+下面的完整配置把所有图片替换为固定英文提示。管理员可将对象作为 `PUT /api/option/hookjs` 的 `hookjs` 字段提交。该接口保存整个配置，已有脚本的站点应在编辑器中添加规则，保留其他字段。
+
+```json
+{
+  "fields": [{
+    "key": "text-only",
+    "mode": "media",
+    "script": "media.on({kind:'image'}).addHook(() => ({action:'replace',text:'YOU ARE NOT ALLOWED TO READ MULTIMEDIA IN THIS SESSION, USE TEXT MESSAGE ONLY'}))"
+  }],
+  "lifecycle": {
+    "media": {
+      "hook_script_key": "text-only",
+      "hook_mode": "enforce",
+      "hook_on_error": "reject"
+    }
+  }
+}
+```
+
+`hook_script_key` 必须指向同一生命周期的管理员脚本。`hook_mode` 默认为 `enforce`，选择 `observe` 时会计算和校验脚本结果，实际使用 Go 决策。`hook_on_error` 默认为 `fallback_go`，示例选择 `reject`，以便在脚本超时、输入过大或结果无效时拒绝入站请求。脱敏脚本保留原有错误处理。
+
+### 每个脚本只处理所选事件
+
+每个事件使用第一个匹配的同步回调。回调只读输入，按编辑器声明返回决定。未命中或返回 `default` 时保留原生结果。生命周期脚本不能调用外部工具或读写共享键值。以下示例分别保存为对应模式的脚本。
+
+```ts
+reasoning.on().addHook(ctx => {
+  if (ctx.explicitlyDisabled) return { action: 'skip' }
+  if (ctx.summary.toolCount > 3) return { action: 'apply', effort: 'high' }
+  return { action: 'default' }
+})
+
+imageCompression.on().addHook(ctx => ctx.images.map(image => {
+  if (image.bytes < 200 * 1024) return { id: image.id, action: 'skip' }
+  return { id: image.id, action: 'compress', maxDimension: 1024, quality: 75, format: 'jpeg' }
+}))
+
+imageEviction.on().addHook(ctx => ({
+  action: 'apply',
+  keep: ctx.images.slice(-Math.min(3, ctx.limit || 3)).map(image => image.id),
+  placeholder: '[Older image removed]',
+}))
+```
+
+| 事件 | Go 如何应用结果 |
+| --- | --- |
+| `context`、`toolPolicy`、`toolResult` | 网关按 `keepLast` 保留最近的用户轮次，按 `allow` 筛选工具并处理 `choice`，按 `text` 替换工具结果文本。工具结果文本按批传入，超出输入预算时执行失败策略。 |
+| `media` | 网关在选渠、计价和图片预处理前批量提供媒体元信息。回调可以返回 `keep`、`replace`、`drop` 或 `reject`。在 `.addHook` 前加上 `.where(item => item.source === 'tool_result')` 可限定工具返回的图片。图片正文和地址留在 Go 中。 |
+| `sampling`、`routing` | 网关按协议设置 `temperature`、`maxTokens`，并重新检查目标 `model` 的权限。渠道重试不会重复执行入站规则。 |
+| `reasoning`、`imageEviction`、`imageCompression` | Go 检查功能开关、模型和渠道范围。更换渠道后，预处理从原始图片重新计算，渠道图片上限和计费约束仍然生效。压缩脚本按图片 ID 批量指定尺寸、质量、格式和阈值，Go 负责解码和编码。 |
+| `retry`、`streamFrame`、`finish` | `retry` 返回 `skip` 可停止 Go 已允许的重试。`streamFrame` 可改写文本增量，`previous` 提供上一段原文的末尾，最多 4096 字节。`finish` 在记录消费日志时只允许追加管理员备注 `hook_finish`，不更改用量和结算。 |
+
+### 管理员可以试运行草稿并限制资源
+
+`POST /api/option/hookjs/test` 接收 `hookjs`、`key`、`mode`、`body`。生命周期试运行返回模拟输入中的原生结果 `native`、脚本结果 `decision`、生效值 `effective` 和原因 `reason`。媒体与工具结果支持传入协议正文和路径 `path`，也可以用 `{"items":[{"id":"image-1","kind":"image","source":"tool_result","bytes":2097152}]}` 模拟大图。试运行不下载图片、不调用上游、不计费，也不会写入共享键值。线上管理员消费日志的 `hook_lifecycle` 最多保留 64 条决定，包含脚本键、版本、耗时、动作、来源和失败类别，省略源码和正文。
+
+管理员在网关 Hook 中调整 `global.hookjs.runtime`。管理员和用户分别使用 `admin_timeout_ms`、`user_timeout_ms` 设置超时，最大值分别为 2000 和 100 毫秒。`admin_memory_mib` 可选 8、16、32、64，`user_memory_mib` 可选 8、16。`input_bytes` 的范围为 1024 至 1048576 字节，默认 1 MiB。`max_actions` 将一次调用中的工具请求和键值写操作限制在 1 至 32 次，默认 32。生命周期一次返回一个决定或一批媒体操作。插件使用独立的[执行器和预算](plugin-api/v1.md#plugin-execution)。
+
+运行以下命令可以测量默认推理、返回原生决定的脚本、自定义推理和插件子进程的调用开销。
+
+```sh
+go test -tags hookjs_wasi -run '^$' -bench 'Benchmark(ReasoningPolicy|WorkerCall)' -benchmem ./relay/helper ./pkg/pluginworker
+```
+
 ## 执行顺序与权限
 
 请求进入网关后，先运行用户脚本，再运行管理员脚本。管理员规则能看到用户脚本修改后的草稿。响应返回时顺序相反，用户脚本最后看到管理员脚本处理过的回答。

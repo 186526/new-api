@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { AdminHookScriptsSection } from '../hooks/components/admin-hook-scripts-section'
 import { IoNetDeploymentSettingsSection } from '../integrations/ionet-deployment-settings-section'
 import type { ModelSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
@@ -128,9 +129,15 @@ const modelSectionsBeforeHook = [
     id: 'reasoning',
     titleKey: 'Automatic reasoning',
     build: (settings: ModelSettings) => (
-      <ReasoningSettingsCard
-        value={settings['reasoning_setting.auto_effort_policy']}
-      />
+      <>
+        <ReasoningSettingsCard
+          value={settings['reasoning_setting.auto_effort_policy']}
+        />
+        <AdminHookScriptsSection
+          defaultValues={{ 'global.hookjs': settings['global.hookjs'] }}
+          events={['reasoning']}
+        />
+      </>
     ),
   },
   {

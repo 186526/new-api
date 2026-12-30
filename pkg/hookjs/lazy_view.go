@@ -11,6 +11,7 @@ import (
 // QuickJS. A view is local to a single call, never to the pooled instance.
 type lazyViewKey struct{}
 type lazyView struct {
+	limit     int
 	route     ir.Route
 	raw       []byte
 	remaining []byte
@@ -24,11 +25,14 @@ func (view *lazyView) read() (string, bool) {
 	}
 	if !view.loaded {
 		view.loaded = true
-		if len(view.raw) > hookjsInputLimit {
+		if view.limit == 0 {
+			view.limit = hookjsInputLimit
+		}
+		if len(view.raw) > view.limit {
 			return "", false
 		}
 		data, err := view.decode()
-		if err != nil || len(data) > hookjsInputLimit {
+		if err != nil || len(data) > view.limit {
 			return "", false
 		}
 		view.remaining = data

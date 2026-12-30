@@ -391,6 +391,12 @@ func (r *Runtime) Redact(ctx context.Context, input RedactHookInput) ([]RedactMa
 }
 
 func (r *Runtime) run(ctx context.Context, encodedCall []byte) ([]byte, error) {
+	if r.config.inputLimit != 0 && len(encodedCall) > r.config.inputLimit {
+		return nil, errLargeInput
+	}
+	if r.config.actions != 0 {
+		ctx = context.WithValue(ctx, actionLimitKey{}, r.config.actions)
+	}
 	callCtx, cancel := callContext(ctx, r.config.Timeout)
 	defer cancel()
 	reserved, err := r.pool.acquire(callCtx)

@@ -328,6 +328,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	observers := streamFrameObservers(c)
+	frameFilter := newFramePolicy(info)
 	dataChan := make(chan string, 10)
 	sr := newStreamResult(info.StreamStatus)
 
@@ -350,6 +351,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				observers = observeStreamFrame(c, info, observers, data)
 			}
 			sr.reset()
+			if frameFilter != nil {
+				filtered, err := frameFilter.filter(c, data)
+				if err != nil {
+					sr.Stop(err)
+					return
+				}
+				data = filtered
+			}
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()

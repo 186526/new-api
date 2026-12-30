@@ -40,6 +40,10 @@ func (e *Engine) acquireCallSlot(ctx context.Context, admissionTimeout time.Dura
 		e.slotMu.Unlock()
 		return nil
 	}
+	if e.sandbox != nil && len(e.waiters) >= 64 {
+		e.slotMu.Unlock()
+		return ErrCallAdmissionTimeout
+	}
 	waiter := make(chan struct{})
 	e.waiters = append(e.waiters, waiter)
 	e.slotMu.Unlock()

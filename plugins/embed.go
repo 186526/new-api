@@ -7,12 +7,14 @@ import (
 	"io/fs"
 
 	"github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/pkg/pluginworker"
 )
 
 //go:embed tasks
 var taskPlugins embed.FS
 
 func init() {
+	pluginworker.Register()
 	entries, err := fs.ReadDir(taskPlugins, "tasks")
 	if err != nil {
 		panic(fmt.Sprintf("read embedded task plugins: %v", err))
@@ -27,7 +29,7 @@ func init() {
 			panic(fmt.Sprintf("read embedded task plugin %s: %v", key, sourceErr))
 		}
 		if _, registerErr := jsplugin.DefaultRegistry.RegisterFactory(source, jsplugin.Options{Key: key}); registerErr != nil {
-			panic(fmt.Sprintf("register embedded task plugin %s: %v", key, registerErr))
+			jsplugin.DefaultRegistry.RecordFactoryError(key, registerErr)
 		}
 		if mediaType, data, ok := Icon(key); ok {
 			if iconErr := jsplugin.ValidateIconImage(mediaType, data); iconErr != nil {

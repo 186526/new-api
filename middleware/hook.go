@@ -125,7 +125,7 @@ func GatewayHook() gin.HandlerFunc {
 		service.CaptureGatewayBudget(c)
 		refreshHookScripts()
 		var chain []hookScope
-		if hookjs.HasScripts() || c.GetBool(string(constant.ContextKeyTokenHookScriptEnabled)) {
+		if hookjs.HasGatewayScripts() || hasInboundPolicy() || c.GetBool(string(constant.ContextKeyTokenHookScriptEnabled)) {
 			prepareHookTransport(c)
 			if requestModel(c) == "" && transportOf(c) == nil {
 				resolveInitialHookModel(c)
@@ -135,7 +135,7 @@ func GatewayHook() gin.HandlerFunc {
 		if len(chain) > 0 || hookjs.HasUpstreamScripts() {
 			c.Request = c.Request.WithContext(hookjs.WithExecutionRoute(c.Request.Context(), service.ReadSessionUsage(c), hookRoute(c)))
 		}
-		if len(chain) == 0 {
+		if len(chain) == 0 && !hasInboundPolicy() {
 			c.Next()
 			return
 		}
@@ -162,7 +162,7 @@ func GatewayHook() gin.HandlerFunc {
 			answerSynthetic(c, synthetic)
 			return
 		}
-		if c.GetBool(HookSkipResponseBufferKey) || c.Request.Method == http.MethodGet {
+		if len(chain) == 0 || c.GetBool(HookSkipResponseBufferKey) || c.Request.Method == http.MethodGet {
 			c.Next()
 			return
 		}
@@ -335,6 +335,13 @@ func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs
 			answer = nil
 		}
 		body = next
+	}
+	if answer == nil && hasInboundPolicy() {
+		var rejection *hookRejection
+		body, rejection = applyInboundPolicy(c, body)
+		if rejection != nil {
+			return rejection, nil
+		}
 	}
 	if transport != nil && !bytes.Equal(original, body) && answer == nil {
 		transport.document = body

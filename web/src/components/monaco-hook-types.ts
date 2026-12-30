@@ -137,3 +137,17 @@ export function createHookLanguageService(
   }
   return service
 }
+
+// The standalone administrator declaration includes every event. Each isolated
+// Monaco program only installs the selected global and its supporting types.
+export function lifecycleDeclarations(source: string, event: string): string {
+  const usage = source.slice(
+    source.indexOf('interface SessionUsage'),
+    source.indexOf('interface HookTools')
+  )
+  const [shared, events] = source.split('// @lifecycle')[1].split('// @events')
+  const entry = events
+    .split('\n')
+    .find((line) => line.startsWith(`declare const ${event}:`))
+  return [usage, shared, entry].join('\n')
+}

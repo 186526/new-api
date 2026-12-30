@@ -70,10 +70,14 @@ export type RequestPolicySettings = RetrySettings &
   FilteringSettings &
   Pick<ChannelAffinitySettings, keyof ChannelAffinitySettings> &
   ImageCompressionOptions &
-  typeof redactionDefaults & { 'global.pass_through_request_enabled': boolean }
+  typeof redactionDefaults & {
+    'global.pass_through_request_enabled': boolean
+    'global.hookjs': string
+  }
 
 export const defaultRequestPolicySettings: RequestPolicySettings = {
   ...imageCompressionOptions,
+  'global.hookjs': '{}',
   ...redactionDefaults,
   'global.pass_through_request_enabled': false,
   RetryTimes: 0,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/hookjs"
 	"github.com/186526/new-api/pkg/jsplugin"
 	"github.com/186526/new-api/pluginkit"
 	"gorm.io/gorm"
@@ -35,7 +36,7 @@ func resolveRelease(release model.PluginRelease, cached *pluginkit.LoadedPlugin)
 	}
 	loaded := cached
 	var err error
-	if loaded == nil {
+	if loaded == nil || loaded.Engine.Sandboxed() != (hookjs.PluginEngine() == "quickjs_worker") {
 		loaded, err = pluginkit.CompilePlugin(string(release.Source), pluginkit.Options{})
 	}
 	if err != nil {

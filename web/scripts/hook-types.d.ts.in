@@ -448,3 +448,123 @@ declare const upstream:{
  readonly error:RuleEvent<HookRoute & UpstreamErrorHookInput['upstream'],HookContext,UpstreamErrorHookResult>
 }
 // @end
+
+// @global
+// @lifecycle
+interface MediaItem {
+ readonly id: string
+ readonly kind: 'image' | 'audio' | 'video' | 'file'
+ readonly source: 'user' | 'assistant' | 'tool_result' | 'system'
+ readonly mimeType?: string
+ readonly bytes?: number
+ readonly width?: number
+ readonly height?: number
+ readonly turnIndex: number
+ readonly toolName?: string
+ readonly isRemote: boolean
+}
+
+interface LifecycleRequest {
+ readonly model:string
+ readonly group:string
+}
+interface NativeDecisionInput extends LifecycleRequest {
+ readonly mappedModel:string
+ readonly channelId:number
+}
+type ReasoningEffort = 'none'|'minimal'|'low'|'medium'|'high'|'xhigh'
+interface ReasoningInput extends NativeDecisionInput {
+ readonly config:Readonly<{
+  enabled:boolean
+  scale_metric:'estimated_tokens'|'input_chars'
+  conflict_policy:'only_when_unset'|'cap_to_auto'|'always_override'
+  respect_explicit_disable:boolean
+  tiers:readonly Readonly<{max_scale:number;effort:ReasoningEffort}>[]
+  overflow_effort:ReasoningEffort
+  groups:readonly string[]
+  model_patterns:readonly string[]
+  exclude_model_patterns:readonly string[]
+ }>
+ readonly effort:string
+ readonly explicitlyDisabled:boolean
+ readonly session?:{readonly usage:Readonly<SessionUsage>}
+ readonly summary:Readonly<{estimatedTokens:number;messageCount:number;toolCount:number;imageCount:number}>
+ readonly defaultDecision:Readonly<{effort:string;applied:boolean;reason:string}>
+}
+type ImagePolicyConfig=Readonly<{
+ enabled:boolean
+ min_bytes_kb:number
+ min_dimension:number
+ max_dimension:number
+ target_format:'auto_keep_alpha'|'jpeg'|'png'|'keep_original'
+ jpeg_quality:number
+ resampler:'catmull_rom'|'bilinear'
+ skip_animated_and_svg:boolean
+ compress_remote_urls:boolean
+ remote_timeout_ms:number
+ remote_max_download_mb:number
+ max_process_images:number
+ per_request_budget_ms:number
+ failure_policy:'keep_original'|'reject_request'
+ channel_ids:string
+ model_patterns:string
+ exclude_channel_ids:string
+ exclude_model_patterns:string
+ threshold_enabled:boolean
+ evict_enabled:boolean
+ evict_max_images:number
+ evict_keep_newest:number
+ evict_low_watermark_percent:number
+ evict_placeholder:string
+}>
+interface ImagePolicyInput extends NativeDecisionInput {
+ readonly config:ImagePolicyConfig
+ readonly images:readonly (MediaItem & {readonly kind:'image';readonly bytes:number})[]
+ readonly limit:number
+}
+type CompressionDecision = {id:string;action:'skip'|'default'} | {
+ id:string
+ action:'compress'
+ maxDimension?:number
+ quality?:number
+ format?:'jpeg'|'png'|'auto'|'keep_original'
+ minBytesKB?:number
+ minDimension?:number
+}
+type NativeAction = {action:'default'|'skip'}
+type PolicyAction = NativeAction | {action:'reject'}
+interface DecisionChain<Input,Result> {
+ where(predicate:(input:Readonly<Input>)=>boolean):DecisionChain<Input,Result>
+ addHook(handler:(input:Readonly<Input>)=>Result):void
+}
+interface DecisionEvent<Input,Result> {
+ on():DecisionChain<Input,Result>
+}
+interface LifecycleEvents {
+ reasoning:DecisionEvent<ReasoningInput,PolicyAction|{action:'apply';effort:ReasoningEffort}>
+ imageCompression:DecisionEvent<ImagePolicyInput & {readonly defaultDecision:ImagePolicyConfig},PolicyAction|CompressionDecision[]>
+ imageEviction:DecisionEvent<ImagePolicyInput & {readonly defaultDecision:{readonly keep:readonly string[]}},PolicyAction|{action:'apply';keep:string[];placeholder?:string}>
+ media:{on(filter?:{kind?:MediaItem['kind']}):DecisionChain<MediaItem,{action:'keep'|'drop'|'reject'}|{action:'replace';text:string}>}
+ toolPolicy:DecisionEvent<LifecycleRequest & {tools:readonly string[]},PolicyAction|{action:'apply';allow:string[];choice?:'auto'|'none'|'required'}>
+ toolResult:DecisionEvent<LifecycleRequest & {text:string},PolicyAction|{action:'apply';text:string}>
+ context:DecisionEvent<LifecycleRequest & {turns:number},PolicyAction|{action:'apply';keepLast:number}>
+ sampling:DecisionEvent<LifecycleRequest,PolicyAction|{action:'apply';temperature?:number;maxTokens?:number}>
+ routing:DecisionEvent<LifecycleRequest & {toolCount:number;imageCount:number},PolicyAction|{action:'apply';model:string}>
+ retry:DecisionEvent<LifecycleRequest & {status:number;attempt:number},NativeAction>
+ streamFrame:DecisionEvent<LifecycleRequest & {text:string;previous:string},NativeAction|{action:'apply';text:string}>
+ finish:DecisionEvent<LifecycleRequest & {usage:unknown},NativeAction|{action:'apply';note:string}>
+}
+// @events
+declare const reasoning:LifecycleEvents['reasoning']
+declare const imageCompression:LifecycleEvents['imageCompression']
+declare const imageEviction:LifecycleEvents['imageEviction']
+declare const media:LifecycleEvents['media']
+declare const toolPolicy:LifecycleEvents['toolPolicy']
+declare const toolResult:LifecycleEvents['toolResult']
+declare const context:LifecycleEvents['context']
+declare const sampling:LifecycleEvents['sampling']
+declare const routing:LifecycleEvents['routing']
+declare const retry:LifecycleEvents['retry']
+declare const streamFrame:LifecycleEvents['streamFrame']
+declare const finish:LifecycleEvents['finish']
+// @end

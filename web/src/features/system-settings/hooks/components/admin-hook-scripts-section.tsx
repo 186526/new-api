@@ -16,13 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { Form } from '@/components/ui/form'
+import { Button } from '@/components/ui/button'
+import { Form, FormField } from '@/components/ui/form'
 import { api } from '@/lib/api'
 import {
   getServerErrorMessage,
@@ -34,6 +35,9 @@ import { SettingsPageFormActions } from '../../components/settings-page-context'
 import { SettingsSection } from '../../components/settings-section'
 import type { UpdateOptionResponse } from '../../types'
 import { HookJSEditor } from '../hookjs-editor'
+import { readDocument } from '../hookjs-setting'
+import type { Lifecycle } from '../lifecycle-examples'
+import { LifecycleEditor } from './lifecycle-editor'
 
 export type AdminHookScriptsDefaults = {
   'global.hookjs': string
@@ -49,8 +53,10 @@ function formValues(defaults: AdminHookScriptsDefaults): HookScriptsValues {
 
 export function AdminHookScriptsSection(props: {
   defaultValues: AdminHookScriptsDefaults
+  events?: readonly Lifecycle[]
 }) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const initial = useMemo(
     () => formValues(props.defaultValues),
     [props.defaultValues]
@@ -63,6 +69,10 @@ export function AdminHookScriptsSection(props: {
   }, [props.defaultValues, reset])
 
   const save = useMutation({
+    meta: { errorToast: false },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['system-options'] })
+    },
     mutationFn: async (values: HookScriptsValues) => {
       let hookjs: unknown
       try {
@@ -72,7 +82,8 @@ export function AdminHookScriptsSection(props: {
       }
       const response = await api.put<UpdateOptionResponse>(
         '/api/option/hookjs',
-        { hookjs }
+        { hookjs },
+        { timeout: 30000 }
       )
       return requireServerSuccess(response.data)
     },
@@ -90,23 +101,60 @@ export function AdminHookScriptsSection(props: {
 
   return (
     <SettingsSection title={t('Hook scripts')}>
-      <p className='text-muted-foreground text-sm'>
-        {t('hooks.scripts.intro')}
-      </p>
+      {!props.events && (
+        <p className='text-muted-foreground text-sm'>
+          {t('hooks.scripts.intro')}
+        </p>
+      )}
       <Form {...form}>
         <SettingsForm onSubmit={submit} noValidate>
-          <HookJSEditor
-            control={form.control}
-            name='hookjs'
-            label={t('Hook scripts')}
-            description={t('hooks.scripts.rules')}
-          />
-          <SettingsPageFormActions
-            onSave={() => void submit()}
-            onReset={() => reset()}
-            isSaving={save.isPending}
-            isResetDisabled={!form.formState.isDirty}
-          />
+          {props.events ? (
+            <FormField
+              control={form.control}
+              name='hookjs'
+              render={({ field }) => (
+                <fieldset
+                  disabled={save.isPending}
+                  className='grid min-w-0 gap-3'
+                >
+                  {readDocument(field.value) ? (
+                    <LifecycleEditor
+                      raw={field.value}
+                      onChange={field.onChange}
+                      events={props.events}
+                    />
+                  ) : (
+                    <p role='alert'>
+                      {t('The Hook setting is not valid JSON.')}
+                    </p>
+                  )}
+                  <Button
+                    type='submit'
+                    variant='outline'
+                    className='justify-self-end'
+                    disabled={!form.formState.isDirty}
+                  >
+                    {t('Save Hook')}
+                  </Button>
+                </fieldset>
+              )}
+            />
+          ) : (
+            <>
+              <HookJSEditor
+                control={form.control}
+                name='hookjs'
+                label={t('Hook scripts')}
+                description={t('hooks.scripts.rules')}
+              />
+              <SettingsPageFormActions
+                onSave={() => void submit()}
+                onReset={() => reset()}
+                isSaving={save.isPending}
+                isResetDisabled={!form.formState.isDirty}
+              />
+            </>
+          )}
         </SettingsForm>
       </Form>
     </SettingsSection>

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/pkg/hookjs"
@@ -14,9 +13,6 @@ import (
 )
 
 const (
-	// upstreamHookTimeout bounds the channel-bound request repair. A repair
-	// that runs late is skipped, so the attempt is sent as built.
-	upstreamHookTimeout = 200 * time.Millisecond
 	// upstreamErrorBodyLimit bounds what an upstream_error script reads.
 	upstreamErrorBodyLimit = 8 << 10
 )
@@ -41,7 +37,7 @@ func ApplyUpstreamRequestHook(c *gin.Context, request *http.Request, channelId i
 		HeaderNames: hookHeaderNames(request),
 		Body:        body,
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), upstreamHookTimeout)
+	ctx, cancel := context.WithTimeout(request.Context(), hookjs.ScopeTimeout(hookjs.Scope{}))
 	defer cancel()
 	hookResult, called := hookjs.RunUpstreamRequest(ctx, channelId, input)
 	if !called || hookResult.Action != hookjs.RequestActionRewrite {
@@ -135,7 +131,7 @@ func UpstreamErrorHook(c *gin.Context, channelId int, status int, body []byte) (
 		StatusCode: status,
 		Body:       string(body),
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), hookCallTimeout)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), max(hookCallTimeout, hookjs.ScopeTimeout(hookjs.Scope{})))
 	defer cancel()
 	result, called := hookjs.RunUpstreamError(ctx, channelId, input)
 	if !called {

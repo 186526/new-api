@@ -2,12 +2,19 @@ package hookjs
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 )
+
+type previewKey struct{}
+
+func previewContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, previewKey{}, true)
+}
 
 // ScriptSet is an unpublished compiled set returned by CompileSet.
 type ScriptSet struct {
@@ -74,7 +81,7 @@ func (s *ScriptSet) Request(ctx context.Context, key string, input RequestHookIn
 		return RequestHookResult{}, ErrUserLimit
 	}
 	defer s.release()
-	return runtime.Request(WithTools(ctx, PreviewTool), cloneRequestHookInput(input))
+	return runtime.Request(WithTools(previewContext(ctx), PreviewTool), cloneRequestHookInput(input))
 }
 
 // Response runs the response Hook of this set under key, on a process-local
@@ -91,7 +98,7 @@ func (s *ScriptSet) Response(ctx context.Context, key string, input ResponseHook
 		return ResponseHookResult{}, ErrUserLimit
 	}
 	defer s.release()
-	return runtime.Response(ctx, cloneResponseHookInput(input))
+	return runtime.Response(previewContext(ctx), cloneResponseHookInput(input))
 }
 
 // Observe runs the stream observation of this set under key.
@@ -107,7 +114,7 @@ func (s *ScriptSet) Observe(ctx context.Context, key string, input ObserveInput)
 		return ObserveResult{}, ErrUserLimit
 	}
 	defer s.release()
-	return runtime.Observe(ctx, input)
+	return runtime.Observe(previewContext(ctx), input)
 }
 
 // Redact runs the redaction Hook of this set under key.
@@ -123,7 +130,7 @@ func (s *ScriptSet) Redact(ctx context.Context, key string, input RedactHookInpu
 		return nil, ErrUserLimit
 	}
 	defer s.release()
-	return runtime.Redact(ctx, input)
+	return runtime.Redact(previewContext(ctx), input)
 }
 
 // compileHookScripts builds one runtime per source. compileOnly checks the
@@ -137,18 +144,19 @@ func compileHookScripts(sources map[string]string, compileOnly bool) (*scriptSet
 // "user:<id>" and runs every script with the smaller user runtime.
 func compileHookScriptsAt(sources map[string]string, raw string, level ScopeLevel, compileOnly bool) (*scriptSet, error) {
 	fields := map[string]HookField{}
+	var cfg scriptConfig
 	if raw != "" {
 		parsedSources, parsedFields, err := ParseFields(raw)
 		if err == nil && len(parsedSources) == len(sources) {
+			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+				return nil, err
+			}
 			for _, field := range parsedFields {
 				fields[namespacedKey(level, field.Key)] = field
 			}
 		}
 	}
-	if len(sources) == 0 {
-		return &scriptSet{runtimes: map[string]*Runtime{}, fields: fields, upstream: map[int]*Runtime{}, upstreamError: map[int]*Runtime{}}, nil
-	}
-	compiled := &scriptSet{
+	compiled := &scriptSet{limits: cfg.Runtime, bindings: cfg.Lifecycle, versions: make(map[string]string),
 		runtimes:      make(map[string]*Runtime, len(sources)),
 		fields:        fields,
 		upstream:      map[int]*Runtime{},
@@ -168,6 +176,9 @@ func compileHookScriptsAt(sources map[string]string, raw string, level ScopeLeve
 			field = HookField{Key: key, Mode: ModeRequest}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), scriptLoadTimeout)
+		if level == ScopeGlobal {
+			ctx = context.WithValue(ctx, limitsKey{}, cfg.Runtime)
+		}
 		runtime, err := newScriptRuntimeForScope(ctx, source, namespaced, field, level, compileOnly)
 		cancel()
 		if err != nil {
@@ -178,7 +189,7 @@ func compileHookScriptsAt(sources map[string]string, raw string, level ScopeLeve
 			if utilities, ok := runtime.factory.(interface {
 				withUtilities(allowAdmin bool) runnerFactory
 			}); ok {
-				runtime.factory = utilities.withUtilities(true)
+				runtime.factory = utilities.withUtilities(!IsLifecycle(field.Mode))
 			}
 			if configurable, ok := runtime.factory.(interface {
 				withConfig(config string) runnerFactory
@@ -187,6 +198,12 @@ func compileHookScriptsAt(sources map[string]string, raw string, level ScopeLeve
 			}
 		}
 		compiled.runtimes[namespaced] = runtime
+		if field.fieldKind() == ModeRequest || field.fieldKind() == ModeResponse {
+			compiled.gateway = true
+		}
+		if IsLifecycle(field.Mode) {
+			compiled.versions[namespaced] = fmt.Sprintf("%.6x", sha256.Sum256([]byte(source)))
+		}
 		if level == ScopeGlobal {
 			switch field.fieldKind() {
 			case ModeUpstreamRequest:
@@ -302,7 +319,7 @@ func runtimeForKey(key string) *Runtime {
 	if scripts == nil {
 		return nil
 	}
-	if runtime, ok := scripts.runtimes[key]; ok {
+	if runtime, ok := scripts.runtimes[key]; ok && !IsLifecycle(scripts.fields[key].Mode) {
 		return runtime
 	}
 	return scripts.runtimes[""]
@@ -328,9 +345,26 @@ func cloneResponseHookInput(input ResponseHookInput) ResponseHookInput {
 	return input
 }
 
+func HasGatewayScripts() bool {
+	scripts := activeScripts.Load()
+	return scripts != nil && scripts.gateway
+}
+
 func HasScripts() bool {
 	scripts := activeScripts.Load()
-	return scripts != nil && len(scripts.runtimes) > 0
+	if scripts == nil {
+		return false
+	}
+	if len(scripts.runtimes) > len(scripts.versions) {
+		return true
+	}
+	// Saved lifecycle scripts without a binding cannot affect a cache hit.
+	for _, binding := range scripts.bindings {
+		if binding.Key != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func HasUpstreamScripts() bool {

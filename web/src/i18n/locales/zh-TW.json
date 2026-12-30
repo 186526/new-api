@@ -9147,6 +9147,18 @@
     "Unconfirmed": "未確認",
     "{{value}} valid numbers": "{{value}} 個有效數字",
     "Full screen": "全螢幕編輯",
-    "Exit full screen": "退出全螢幕"
+    "Exit full screen": "退出全螢幕",
+    "Action limit": "動作上限",
+    "Admin memory (MiB)": "管理員記憶體 (MiB)",
+    "Admin timeout (ms)": "管理員逾時 (毫秒)",
+    "Enter a unique script name": "請輸入未使用的指令碼名稱",
+    "Hook lifecycle": "Hook 執行時機",
+    "Input limit (bytes)": "輸入上限 (位元組)",
+    "On script error": "執行失敗時",
+    "Plugin runtime": "外掛執行環境",
+    "Save Hook": "儲存指令碼",
+    "Script name": "指令碼名稱",
+    "User memory (MiB)": "使用者記憶體 (MiB)",
+    "User timeout (ms)": "使用者逾時 (毫秒)"
   }
 }

@@ -254,6 +254,8 @@ Pin an image version from [Releases](https://github.com/QuantumNous/new-api/rele
 
 Super administrators can enable [User Hook](docs/gateway-hooks.md) under **Console → Admin → Gateway Hook**. Select the allowed groups before saving. An empty list allows every group. **Hook scripts** opens the global script editor.
 
+Automatic reasoning, image compression and historical image eviction use Go defaults. Administrators can bind an optional [lifecycle script](docs/gateway-hooks.md#为原生功能绑定管理员脚本) from the feature settings or the global editor. Builds with `-tags hookjs_wasi` also run [v1 plugins](docs/plugin-api/v1.md#plugin-execution) in separate QuickJS worker processes by default.
+
 Use **Full screen** in the editor to work on a script without losing your selection or undo history. Start with `request.on({ family: 'conversation' }).addHook(it => { it.temperature = 0.2 })` for conversation-specific suggestions. Legacy entry functions such as `requestHook` remain supported and are marked deprecated in the editor and downloadable declarations.
 
 Open **User Hook → New script** to edit and test a draft before saving. Bind the saved script to an API key to use it.

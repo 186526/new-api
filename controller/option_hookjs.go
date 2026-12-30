@@ -271,8 +271,10 @@ func runHookJSTest(request hookJSTestRequest, userScope bool) hookJSTestResult {
 	if request.Key == "" && request.Model == "" {
 		return hookJSTestResult{Status: hookJSTestOK, Message: "the setting compiles"}
 	}
-	compile := hookjs.CompileSet
-	timeout := hookjs.DefaultTimeout * 4
+	compile := func(sources map[string]string) (*hookjs.ScriptSet, error) {
+		return hookjs.CompileSetLike(sources, string(request.HookJS))
+	}
+	timeout := 2 * time.Second
 	if userScope {
 		compile = hookjs.CompileUserSet
 		timeout = user_hook.Timeout()
@@ -287,6 +289,17 @@ func runHookJSTest(request hookJSTestRequest, userScope bool) hookJSTestResult {
 	key := scripts.Pick(request.Model, request.Key)
 	if _, matched := sources[key]; !matched {
 		return hookJSTestResult{Status: hookJSTestSkipped, Message: "no script matches this key or model"}
+	}
+	if hookjs.IsLifecycle(request.Mode) {
+		input, err := lifecycleInput(request)
+		if err != nil {
+			return hookJSTestResult{Status: hookJSTestInvalid, Key: key, Mode: request.Mode, Message: err.Error()}
+		}
+		result, err := scripts.Preview(ctx, key, hookjs.PreviewInput{Name: request.Mode, Data: input, Resolve: resolveLifecyclePreview})
+		if err != nil {
+			return hookJSTestResult{Status: hookJSTestError, Key: key, Mode: request.Mode, Message: err.Error()}
+		}
+		return hookJSTestResult{Status: hookJSTestOK, Key: key, Mode: request.Mode, Body: result}
 	}
 	if request.Mode == hookJSTestModeRedact {
 		return runHookJSRedactSample(ctx, scripts, key, request)

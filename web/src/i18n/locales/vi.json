@@ -9147,6 +9147,18 @@
     "Unconfirmed": "Chưa xác nhận",
     "{{value}} valid numbers": "{{value}} số hợp lệ",
     "Full screen": "Toàn màn hình",
-    "Exit full screen": "Thoát toàn màn hình"
+    "Exit full screen": "Thoát toàn màn hình",
+    "Action limit": "Giới hạn hành động",
+    "Admin memory (MiB)": "Bộ nhớ quản trị viên (MiB)",
+    "Admin timeout (ms)": "Thời gian chờ quản trị viên (ms)",
+    "Enter a unique script name": "Nhập tên tập lệnh chưa dùng",
+    "Hook lifecycle": "Thời điểm chạy Hook",
+    "Input limit (bytes)": "Giới hạn đầu vào (byte)",
+    "On script error": "Khi tập lệnh lỗi",
+    "Plugin runtime": "Môi trường chạy plugin",
+    "Save Hook": "Lưu Hook",
+    "Script name": "Tên tập lệnh",
+    "User memory (MiB)": "Bộ nhớ người dùng (MiB)",
+    "User timeout (ms)": "Thời gian chờ người dùng (ms)"
   }
 }

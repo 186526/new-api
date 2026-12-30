@@ -31,6 +31,7 @@ import {
   readHookScriptFields,
   type HookScriptRule,
 } from './hookjs-setting'
+import { isLifecycle, lifecycleExamples } from './lifecycle-examples'
 
 const HOOK_TYPES_SCRIPTS = {
   request: 'requestHook',
@@ -107,8 +108,8 @@ async function checkRule(
       key,
       model: mode === 'model' ? key : '',
       path,
-      mode: hookModeFor(script),
-      body: syntheticBody,
+      mode: isLifecycle(mode) ? mode : hookModeFor(script),
+      body: isLifecycle(mode) ? lifecycleExamples[mode].input : syntheticBody,
     },
     { signal, timeout: 15000 }
   )

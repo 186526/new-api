@@ -50,10 +50,14 @@ type EvictStats struct {
 // the request carries more images than the upstream accepts. A nil body means
 // the request already fits and can be reused unchanged.
 func Evict(ctx context.Context, settings EvictSettings, format types.RelayFormat, raw []byte) ([]byte, EvictStats, error) {
+	return (*Policy)(nil).Evict(ctx, settings, format, raw)
+}
+
+func (policy *Policy) Evict(ctx context.Context, settings EvictSettings, format types.RelayFormat, raw []byte) ([]byte, EvictStats, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, EvictStats{}, err
 	}
-	if err := settings.validate(); err != nil {
+	if err := settings.validate(policy != nil); err != nil {
 		return nil, EvictStats{}, err
 	}
 	if !evictableFormat(format) {
@@ -66,30 +70,34 @@ func Evict(ctx context.Context, settings EvictSettings, format types.RelayFormat
 	if !root.IsObject() {
 		return nil, EvictStats{}, ErrEvictData
 	}
-	located := collectLocatedSlots(root, format)
+	located := collectLocatedSlots(root, format, policy != nil)
 	stats := EvictStats{Total: len(located)}
 	// The low watermark only shapes a pass that the limit already forces; below
 	// the limit no image is retired, so a request that fits stays untouched.
-	if len(located) <= settings.Limit {
-		stats.Kept = len(located)
-		return nil, stats, nil
+	retire := 0
+	if settings.Limit > 0 && len(located) > settings.Limit {
+		target := max(settings.KeepNewest, settings.Limit*settings.LowWatermark/100)
+		retire = max(0, len(located)-target)
 	}
-	target := max(settings.KeepNewest, settings.Limit*settings.LowWatermark/100)
-	retire := len(located) - target
-	if retire <= 0 {
+	removed, placeholder, err := policy.eviction(located, settings, retire)
+	if err != nil {
+		return nil, stats, err
+	}
+	retire = len(removed)
+	if retire == 0 {
 		stats.Kept = len(located)
 		return nil, stats, nil
 	}
 	patches := make([]replacement, 0, retire)
 	remaining := int64(len(raw))
-	for _, slot := range located[:retire] {
+	for _, slot := range removed {
 		if err := ctx.Err(); err != nil {
 			return nil, EvictStats{}, err
 		}
 		if slot.node.Index < 0 || slot.node.Raw == "" {
 			return nil, EvictStats{}, ErrEvictData
 		}
-		value, err := evictReplacement(format, placeholderText(settings.Placeholder, slot.imageSlot))
+		value, err := evictReplacement(format, placeholderText(placeholder, slot.imageSlot))
 		if err != nil {
 			return nil, EvictStats{}, err
 		}
@@ -104,8 +112,8 @@ func Evict(ctx context.Context, settings EvictSettings, format types.RelayFormat
 	return out, stats, nil
 }
 
-func (settings EvictSettings) validate() error {
-	if settings.Limit <= 0 {
+func (settings EvictSettings) validate(allowUnlimited bool) error {
+	if settings.Limit < 0 || settings.Limit == 0 && !allowUnlimited {
 		return fmt.Errorf("%w: limit must be positive", ErrEvictSettings)
 	}
 	if settings.KeepNewest < 0 {

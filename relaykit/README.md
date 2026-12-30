@@ -10,6 +10,8 @@ RelayKit 是一个 Go 模块，在 OpenAI Chat Completions、OpenAI Responses、
 
 同协议且没有改写时，将原始字节作为 `&ir.Request{Route: route, Raw: raw}` 传给 `relayconvert.ConvertRequest`。调用方在转发结束前须保持原始字节有效。需要修改字段时使用 `ir.DecodeRequest` 取得对应家族的类型化正文，修改后调用 `Encode`。脚本使用 `HookView` 与 `ApplyHookView`。媒体引用指向原始请求，本地改写保留未知成员。
 
+`ir.IndexContent(route, raw)` 为 Chat、Responses、Claude 和 Gemini 对话建立媒体和工具结果索引。宿主只向媒体脚本传递 `index.Media`，其中不含地址、文件标识、正文或 JSON 路径。宿主按原顺序收集每项决定，再调用 `index.RewriteMedia(raw, actions)`。改写器从末尾处理，保留工具结果外层对象和调用标识。修改消息顺序或删除内容后，调用方应重新建立索引。
+
 响应和事件分别由 `ir.DecodeResponse` 与 `ir.DecodeEvent` 读取。`ConvertResponse` 和 `ConvertStreamResponseChunk` 接受对应中间类型，流结束时调用 `FinalizeStreamResponse`。事件阶段包括开始、增量、完成与失败。用量、错误和转换诊断由宿主消费。
 
 `relayconvert/wire.go` 复用下表四种对话协议的转换器。跨协议遇到不能表示的顶层扩展字段会报告 `unknown_field_omitted`，严格策略可以拒绝有损转换。没有注册对应业务语义的转换会返回错误。

@@ -9151,6 +9151,18 @@
     "Unconfirmed": "Не подтверждено",
     "{{value}} valid numbers": "Чисел распознано: {{value}}",
     "Full screen": "На весь экран",
-    "Exit full screen": "Выйти из полноэкранного режима"
+    "Exit full screen": "Выйти из полноэкранного режима",
+    "Action limit": "Лимит действий",
+    "Admin memory (MiB)": "Память администратора (МиБ)",
+    "Admin timeout (ms)": "Тайм-аут администратора (мс)",
+    "Enter a unique script name": "Введите уникальное имя скрипта",
+    "Hook lifecycle": "Этап выполнения Hook",
+    "Input limit (bytes)": "Лимит ввода (байт)",
+    "On script error": "При ошибке скрипта",
+    "Plugin runtime": "Среда плагинов",
+    "Save Hook": "Сохранить Hook",
+    "Script name": "Имя скрипта",
+    "User memory (MiB)": "Память пользователя (МиБ)",
+    "User timeout (ms)": "Тайм-аут пользователя (мс)"
   }
 }

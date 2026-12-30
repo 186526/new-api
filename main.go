@@ -26,6 +26,7 @@ import (
 	"github.com/186526/new-api/pkg/jsplugin"
 	appmetrics "github.com/186526/new-api/pkg/metrics"
 	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	"github.com/186526/new-api/pkg/pluginworker"
 	"github.com/186526/new-api/pkg/telemetry"
 	"github.com/186526/new-api/pkg/wsmanager"
 	"github.com/186526/new-api/relay"
@@ -49,8 +50,11 @@ import (
 )
 
 func main() {
+	defer pluginworker.Close()
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
-		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
+		status := jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr)
+		pluginworker.Close()
+		os.Exit(status)
 	}
 	startTime := time.Now()
 	kitutil.SetLogging(common.SysLog, func(message string) {

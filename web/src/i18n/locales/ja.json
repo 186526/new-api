@@ -9147,6 +9147,18 @@
     "Unconfirmed": "確定前の金額",
     "{{value}} valid numbers": "有効な数値 {{value}} 個",
     "Full screen": "フルスクリーン",
-    "Exit full screen": "フルスクリーンを終了"
+    "Exit full screen": "フルスクリーンを終了",
+    "Action limit": "操作数の上限",
+    "Admin memory (MiB)": "管理者メモリ (MiB)",
+    "Admin timeout (ms)": "管理者のタイムアウト (ミリ秒)",
+    "Enter a unique script name": "未使用のスクリプト名を入力してください",
+    "Hook lifecycle": "Hook の実行タイミング",
+    "Input limit (bytes)": "入力の上限（バイト）",
+    "On script error": "スクリプトエラー時",
+    "Plugin runtime": "プラグイン実行環境",
+    "Save Hook": "Hook を保存",
+    "Script name": "スクリプト名",
+    "User memory (MiB)": "ユーザーメモリ (MiB)",
+    "User timeout (ms)": "ユーザーのタイムアウト (ミリ秒)"
   }
 }

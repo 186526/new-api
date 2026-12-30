@@ -24,8 +24,15 @@ import { expect, it } from 'vitest'
 
 import { playgroundHookSamples } from '@/features/playground/lib/playground-hook-samples'
 import { hookTemplates } from '@/features/system-settings/hooks/hookjs-templates'
+import {
+  lifecycleExamples,
+  lifecycleNames,
+} from '@/features/system-settings/hooks/lifecycle-examples'
 
-import { createHookLanguageService } from '../monaco-hook-types'
+import {
+  createHookLanguageService,
+  lifecycleDeclarations,
+} from '../monaco-hook-types'
 
 function check(
   source: string,
@@ -34,11 +41,24 @@ function check(
   file = 'example.js'
 ) {
   const declaration = `types.${scope}.d.ts`
+  const lifecycle = scope.startsWith('lifecycle-')
+  const declarationText = readFileSync(
+    path.resolve(
+      'public/hookjs',
+      lifecycle ? 'types.global.d.ts' : declaration
+    ),
+    'utf8'
+  )
   const files = new Map([
     [file, source],
     [
       declaration,
-      readFileSync(path.resolve('public/hookjs', declaration), 'utf8'),
+      lifecycle
+        ? lifecycleDeclarations(
+            declarationText,
+            scope.slice('lifecycle-'.length)
+          )
+        : declarationText,
     ],
   ])
   const host: ts.LanguageServiceHost = {
@@ -281,4 +301,35 @@ it('checks family fields, session immutability and event capabilities in TypeScr
   expect(check(invalid, 'user', false, 'hook.ts').errors).toEqual([
     2339, 2540, 2339, 2552,
   ])
+})
+
+it.each(lifecycleNames)(
+  'typechecks the %s template in its isolated editor',
+  (name) => {
+    expect(
+      check(
+        lifecycleExamples[name].script,
+        `lifecycle-${name}`,
+        false,
+        'hook.ts'
+      ).errors
+    ).toEqual([])
+  }
+)
+
+it('limits lifecycle registrations to the selected admin event and rejects unsupported actions', () => {
+  const source =
+    "media.on({kind:'image'}).where(item=>item.source==='tool_result').addHook(()=>({action:'drop'}))"
+  expect(check(source, 'lifecycle-media', false, 'hook.ts').errors).toEqual([])
+  for (const scope of ['user', 'lifecycle-reasoning']) {
+    expect(check(source, scope, false, 'hook.ts').errors).not.toEqual([])
+  }
+  expect(
+    check(
+      "reasoning.on().addHook(()=>({action:'drop'}))",
+      'lifecycle-reasoning',
+      false,
+      'hook.ts'
+    ).errors
+  ).not.toEqual([])
 })

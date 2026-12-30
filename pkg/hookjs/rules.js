@@ -39,6 +39,29 @@ globalThis.__newapiUtil = (name, first = "", second = "") =>
   globalThis.stream = Object.freeze({...register("observe"), frame: register("frame")})
   globalThis.redaction = register("redact")
 
+  for (const name of ["media","imageCompression","imageEviction","reasoning","toolPolicy",
+    "toolResult","context","sampling","routing","retry","streamFrame","finish"]) {
+    globalThis[name] = register(name)
+  }
+
+  function decide(name, input) {
+    const entries = rules.get(name)
+    if (!entries?.length) throw new TypeError("missing " + name + " rule")
+    function select(item) {
+      immutable(item)
+      for (const rule of entries) {
+        if (!Object.entries(rule.match).every(([key,value]) => item[key] === value)) continue
+        if (!rule.conditions.every(test => test(item))) continue
+        const value = rule.handler(item)
+        if (!value || typeof value !== "object" || value.then) throw new TypeError("invalid lifecycle decision")
+        return value
+      }
+      return {action:"default"}
+    }
+    if (name === "media" || name === "toolResult") return input.items.map(select)
+    return select(input)
+  }
+
   const tools = Object.freeze(Object.fromEntries(["search","fetch","safeguard"].map(name =>
     [name, async args => {
       const text = __newapiUtil("tool", name, JSON.stringify(args))
@@ -139,11 +162,12 @@ globalThis.__newapiUtil = (name, first = "", second = "") =>
   }
 
   globalThis.__dispatch = async (input, entry) => {
-    if (!input.route && entry) return entry(input)
+    if (!input.lifecycle && !input.route && entry) return entry(input)
     if (!sealed) {
       for (const group of rules.values()) Object.freeze(group)
       sealed = true
     }
+    if (input.lifecycle) return decide(input.lifecycle,input.input)
     const entries = rules.get(input.kind) || []
     if (!entries.length && input.kind === "redact") throw new Error("missing redaction rule")
     const state = input.state || {}
