@@ -374,6 +374,10 @@ func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity serv
 // abortWithWebMessage answers a web console request; the web console
 // translates the message, and code, when set, stays a stable error code.
 func abortWithWebMessage(c *gin.Context, status int, code string, message *common.Message) {
+	if c.FullPath() == "/pg/decisions" {
+		abortWithOpenAiMessage(c, status, message.Error(), types.ErrorCode(code))
+		return
+	}
 	var fields []gin.H
 	if code != "" {
 		fields = append(fields, gin.H{"code": code})

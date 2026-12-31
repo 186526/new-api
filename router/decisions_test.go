@@ -129,7 +129,12 @@ func TestDecisionProtocolRoutes(t *testing.T) {
 			for _, pair := range []struct{ path, key string }{{item.path, stack.key}, {item.pg, bearer}} {
 				denied := serveSystemOneDecision(stack.engine, pair.path, "", "", raw)
 				require.Equal(t, 401, denied.Code, denied.Body.String())
-				if item.body == decisionGemini {
+				switch item.body {
+				case decisionOpenAI:
+					require.NotEmpty(t, gjson.GetBytes(denied.Body.Bytes(), "error.message").Str)
+				case decisionJev:
+					require.True(t, gjson.GetBytes(denied.Body.Bytes(), "detail").Exists())
+				case decisionGemini:
 					require.Equal(t, "UNAUTHENTICATED", gjson.GetBytes(denied.Body.Bytes(), "error.status").Str)
 				}
 				response := serveSystemOneDecision(stack.engine, pair.path, pair.key, "", raw)
