@@ -22,6 +22,8 @@ var legacyEndpointSupportCases = []struct {
 	channelType int
 	want        EndpointSupport
 }{
+	{"typesafe", constant.ChannelTypeTypeSafe, EndpointSupport{}},
+	{"compatible", constant.ChannelTypeSystemOneCompatible, EndpointSupport{}},
 	{"openai", constant.ChannelTypeOpenAI, allInboundProtocols},
 	{"azure", constant.ChannelTypeAzure, allInboundProtocols},
 	{"openaimax", constant.ChannelTypeOpenAIMax, allInboundProtocols},
@@ -249,19 +251,21 @@ func TestMistralChannelDoesNotAcceptResponsesNatively(t *testing.T) {
 // These channel types accept none of the four text protocols, so each one needs
 // a reason recorded here rather than a bare false.
 var channelTypesWithoutATextProtocol = map[int]string{
-	constant.ChannelTypeJina:           "serves rerank and embeddings only",
-	constant.ChannelTypeMokaAI:         "serves embeddings only; ConvertOpenAIRequest reports not implemented for the chat mode",
-	constant.ChannelTypeReplicate:      "serves image predictions only",
-	constant.ChannelTypeAIProxyLibrary: "ChannelType2APIType maps it to an api type GetAdaptor does not serve",
-	constant.ChannelTypeMidjourney:     "served by the task relay",
-	constant.ChannelTypeMidjourneyPlus: "served by the task relay",
-	constant.ChannelTypeSunoAPI:        "served by the task relay",
-	constant.ChannelTypeKling:          "served by the task relay",
-	constant.ChannelTypeJimeng:         "served by the task relay; its adaptor refuses SetupRequestHeader",
-	constant.ChannelTypeVidu:           "served by the task relay",
-	constant.ChannelTypeDoubaoVideo:    "served by the task relay",
-	constant.ChannelTypeSora:           "served by the task relay",
-	constant.ChannelTypeTaskPlugin:     "served by the task relay, which ChannelType2APIType keeps away from the OpenAI adaptor",
+	constant.ChannelTypeTypeSafe:            "served by the decision executor",
+	constant.ChannelTypeSystemOneCompatible: "served by the decision executor",
+	constant.ChannelTypeJina:                "serves rerank and embeddings only",
+	constant.ChannelTypeMokaAI:              "serves embeddings only; ConvertOpenAIRequest reports not implemented for the chat mode",
+	constant.ChannelTypeReplicate:           "serves image predictions only",
+	constant.ChannelTypeAIProxyLibrary:      "ChannelType2APIType maps it to an api type GetAdaptor does not serve",
+	constant.ChannelTypeMidjourney:          "served by the task relay",
+	constant.ChannelTypeMidjourneyPlus:      "served by the task relay",
+	constant.ChannelTypeSunoAPI:             "served by the task relay",
+	constant.ChannelTypeKling:               "served by the task relay",
+	constant.ChannelTypeJimeng:              "served by the task relay; its adaptor refuses SetupRequestHeader",
+	constant.ChannelTypeVidu:                "served by the task relay",
+	constant.ChannelTypeDoubaoVideo:         "served by the task relay",
+	constant.ChannelTypeSora:                "served by the task relay",
+	constant.ChannelTypeTaskPlugin:          "served by the task relay, which ChannelType2APIType keeps away from the OpenAI adaptor",
 }
 
 // A channel with no text protocol is legitimate only where NativeRelayFormatFor

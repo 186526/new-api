@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getFreshAuthHeaders } from '@/lib/api'
+import type { DecisionProtocol } from '@/lib/decision-protocols'
 
+import { inlineAssets } from './decision-document'
 import {
   SYSTEM_ONE_IMAGES_HEADER,
   SYSTEM_ONE_LONG_CONTEXT_HEADER,
@@ -47,6 +49,7 @@ export type SystemOneRunResult = {
   body: unknown
   rawText: string
   durationMs: number
+  quota?: number
 }
 
 export type SystemOneModel = {
@@ -152,7 +155,7 @@ export function parseProblems(body: unknown): {
     }
     return { problems, message: '' }
   }
-  const detail = body.detail
+  const detail = body.detail ?? body.error
   if (isJsonObject(detail) && typeof detail.message === 'string') {
     return { problems: [], message: detail.message }
   }
@@ -198,6 +201,8 @@ function multipartBody(
 }
 
 export type SystemOneRequestInput = {
+  protocol?: DecisionProtocol
+  previewTarget?: DecisionProtocol
   document: SystemOneJsonObject
   /** Attached images; an empty list sends the document as JSON. */
   parts: { part: string; file: File }[]
@@ -206,18 +211,29 @@ export type SystemOneRequestInput = {
   images: boolean
 }
 
-/**
- * Sends one decision request through the console endpoint. Images switch the
- * body to multipart, because that is the only shape in which their bytes reach
- * the relay; without them the document goes as JSON.
- */
+/** Multipart uploads are inlined only for JSON conversion previews. */
 export async function runSystemOneRequest(
   input: SystemOneRequestInput,
   signal: AbortSignal
 ): Promise<SystemOneRunResult> {
   const authHeaders = await getFreshAuthHeaders()
   signal.throwIfAborted()
-  const multipart = input.parts.length > 0
+  const multipart = input.parts.length > 0 && !input.previewTarget
+  const protocol = input.protocol ?? 'systemone'
+  const paths = {
+    systemone: SYSTEM_ONE_DECISION_PATH,
+    openai_decisions: '/pg/decisions',
+    gemini_decisions: '/pg/v1beta/decisions',
+  }
+  const path = input.previewTarget ? '/pg/decisions/preview' : paths[protocol]
+  const payload = input.previewTarget
+    ? {
+        protocol,
+        target: input.previewTarget,
+        request: await inlineAssets(input.document, input.parts, signal),
+      }
+    : input.document
+  signal.throwIfAborted()
   const headers = requestHeaders(authHeaders, {
     json: !multipart,
     group: input.group,
@@ -226,18 +242,20 @@ export async function runSystemOneRequest(
   })
 
   const startedAt = performance.now()
-  const response = await fetch(SYSTEM_ONE_DECISION_PATH, {
+  const response = await fetch(path, {
     method: 'POST',
     headers,
     credentials: 'include',
     body: multipart
       ? multipartBody(input.document, input.parts)
-      : JSON.stringify(input.document),
+      : JSON.stringify(payload),
     signal,
   })
   const rawText = await response.text()
+  const quota = response.headers?.get('X-Decision-Quota')
   return {
     ok: response.ok,
+    quota: quota && Number.isFinite(Number(quota)) ? Number(quota) : undefined,
     status: response.status,
     body: parseBody(rawText),
     rawText,

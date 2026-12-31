@@ -25,13 +25,9 @@ import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { cn } from '@/lib/utils'
 
-import type {
-  ApiGuideAnchor,
-  ApiProtocolGroup,
-  ApiProtocolId,
-} from '../constants'
-import type { SupportedEndpointMap } from '../lib/command-index'
-import { groupTitle, protocolTitle } from '../lib/copy'
+import type { ApiProtocolGroup, ApiProtocolId } from '../constants'
+import type { OpenGuide, SupportedEndpointMap } from '../lib/command-index'
+import { groupTitle, guideTitle, protocolTitle } from '../lib/copy'
 import { DocsCommandPalette } from './docs-command-palette'
 
 const ProtocolLink = createLink(function ProtocolAnchor(
@@ -57,7 +53,7 @@ type DocsNavProps = {
    */
   onOpenSection: (anchor: ApiProtocolId) => void
   /** Opens one guide section below the protocols. */
-  onOpenGuide?: (anchor: ApiGuideAnchor) => void
+  onOpenGuide?: OpenGuide
   /** The protocol filter hides the guides, as it hides protocol sections. */
   hideGuides?: boolean
   supportedEndpoint?: SupportedEndpointMap
@@ -160,6 +156,19 @@ export function DocsNav(props: DocsNavProps) {
                     defaultValue: 'Hook script guide',
                   })}
                 </button>
+              </li>
+              <li>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  className={cn(
+                    GUIDE_LINK_CLASS,
+                    'h-auto w-full text-start font-normal'
+                  )}
+                  onClick={() => props.onOpenGuide?.('decisions')}
+                >
+                  {guideTitle(t, 'decisions')}
+                </Button>
               </li>
             </ul>
           </div>

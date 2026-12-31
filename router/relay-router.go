@@ -152,12 +152,8 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAIAlphaSearch)
 		})
 
-		// TypeSafe decision model. The legacy alias answers the same contract as
-		// /systemone/v1/systemone, error family included, so a client that moved
-		// to the new prefix reads one shape on both.
-		httpRouter.POST("/systemone", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatSystemOne)
-		})
+		registerDecision(relayV1Router, "/systemone", types.RelayFormatSystemOne, false)
+		registerDecision(relayV1Router, "/decisions", types.RelayFormatOpenAIDecisions, false)
 
 		// The three tool routes share authentication and the request limit. A
 		// safeguard judgement selects its saved judge model inside the service,
@@ -259,7 +255,8 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter := router.Group("/v1beta")
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
-	relayGeminiRouter.Use(middleware.TokenAuth())
+	relayGeminiRouter.Use(middleware.SystemOneErrorShape(), middleware.TokenAuth())
+	registerDecision(relayGeminiRouter, "/decisions", types.RelayFormatGeminiDecisions, false)
 	// countTokens answers from the request alone: it counts locally and never
 	// reaches a channel, so it is answered before Distribute would select one
 	// for a model it does not need. Distribute's channel-independent checks —
@@ -377,13 +374,8 @@ func SetPlaygroundRouter(router *gin.Engine) {
 	// resolver writes to the context.
 	systemOne := playgroundRouter.Group("/systemone/v1")
 	systemOne.GET("/models", middleware.PlaygroundGroupMiddleware(), controller.PlaygroundSystemOneModels)
-	decision := systemOne.Group("")
-	decision.Use(middleware.SystemOneBodyLimit())
-	decision.Use(middleware.PlaygroundGroupMiddleware(), middleware.GatewayHook(), middleware.SystemOneModelGuard())
-	decision.Use(middleware.Distribute())
-	{
-		decision.POST("/systemone", func(c *gin.Context) {
-			controller.PlaygroundRelay(c, types.RelayFormatSystemOne)
-		})
-	}
+	registerDecision(systemOne, "/systemone", types.RelayFormatSystemOne, true)
+	registerDecision(playgroundRouter, "/decisions", types.RelayFormatOpenAIDecisions, true)
+	registerDecision(playgroundRouter, "/v1beta/decisions", types.RelayFormatGeminiDecisions, true)
+	playgroundRouter.POST("/decisions/preview", middleware.PlaygroundGroupMiddleware(), controller.PreviewDecision)
 }

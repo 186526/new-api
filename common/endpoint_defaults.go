@@ -25,6 +25,8 @@ var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
 	constant.EndpointTypeDeepSeekToolsFetch:    {Path: "/v1/tools/fetch", Method: "POST"},
 	constant.EndpointTypeMoonshotServiceSearch: {Path: "/moonshot.service/v1/search", Method: "POST"},
 	constant.EndpointTypeMoonshotServiceFetch:  {Path: "/moonshot.service/v1/fetch", Method: "POST"},
+	constant.EndpointTypeOpenAIDecisions:       {Path: "/v1/decisions", Method: "POST"},
+	constant.EndpointTypeGeminiDecisions:       {Path: "/v1beta/decisions", Method: "POST"},
 	constant.EndpointTypeSystemOne:             {Path: "/systemone/v1/systemone", Method: "POST"},
 	constant.EndpointTypeAnthropic:             {Path: "/v1/messages", Method: "POST"},
 	constant.EndpointTypeGemini:                {Path: "/v1beta/models/{model}:generateContent", Method: "POST"},

@@ -79,10 +79,7 @@ export const gatewayPolicy = z
     replay_capture: z.boolean().optional(),
     sample_percent: z.int().min(0).max(100).default(1),
     shadow_quota: quota.default(0),
-    intent_model: z
-      .string()
-      .regex(/^(?:jev.*)?$/)
-      .default(''),
+    intent_model: z.string().regex(/^\S*$/).default(''),
     intent_group: z.string().default(''),
     routes: z.array(route).default([]),
     limits: z.array(limit).default([]),

@@ -25,6 +25,7 @@ import {
   isOptionalProxyURL,
   isOptionalStatusCodeMapping,
 } from './channel-form-values'
+import { decisionSettings, validDecisionModels } from './decision-settings'
 
 // The shape every channel shares. Each channel group adds its own rules in
 // `channel-form-schema.ts`; nothing here may depend on a group's refine.
@@ -86,6 +87,11 @@ export const baseChannelFormSchema = z.object({
   batch_add_set_key_prefix_2_name: z.boolean().optional(),
   key_mode: z.enum(['append', 'replace']).optional(), // For editing multi-key channels
   // Channel extra settings (stored in setting JSON, not sent directly)
+  decision: decisionSettings.optional(),
+  decisionModels: z
+    .string()
+    .optional()
+    .refine(validDecisionModels, ERROR_MESSAGES.INVALID_JSON),
   force_format: z.boolean().optional(),
   no_charge_empty_failure: z.boolean().optional(),
   thinking_to_content: z.boolean().optional(),

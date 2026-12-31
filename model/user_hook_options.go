@@ -20,7 +20,11 @@ func isUserHookOption(key string) bool {
 // The generic settings decoder skips invalid values. Reject the entire policy
 // before a new switch can take effect with an old or unrestricted group list.
 func (options userHookOptions) validate() error {
-	if enabled, ok := options["user_hook.enabled"]; ok {
+	for _, key := range []string{"user_hook.enabled", "user_hook.allow_decide"} {
+		enabled, ok := options[key]
+		if !ok {
+			continue
+		}
 		if _, err := strconv.ParseBool(enabled); err != nil {
 			return common.NewMessage("Invalid parameters")
 		}

@@ -5,8 +5,58 @@ import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
 import { gatewayDraft, gatewayOption, policyError } from './gateway-policy'
 
+const modelName = z
+  .string()
+  .min(1)
+  .regex(/^[^\s,?#]+$/)
+  .refine(
+    (value) =>
+      !value.includes('..') && new TextEncoder().encode(value).length <= 255
+  )
+const aliases = z.array(
+  z.strictObject({
+    name: modelName,
+    members: z
+      .array(
+        z.strictObject({ model: modelName, provider: z.string().optional() })
+      )
+      .min(1)
+      .max(64),
+    cross_provider_failover: z.boolean().optional(),
+  })
+)
+
+export function validDecisionAliases(raw: string): boolean {
+  try {
+    const list = aliases.parse(JSON.parse(raw))
+    const names = new Set(list.map((alias) => alias.name))
+    return (
+      names.size === list.length &&
+      list.every((alias) => {
+        const keys = new Set(
+          alias.members.map((member) =>
+            JSON.stringify([member.model, member.provider ?? ''])
+          )
+        )
+        return (
+          keys.size === alias.members.length &&
+          alias.members.every((member) => !names.has(member.model))
+        )
+      })
+    )
+  } catch {
+    return false
+  }
+}
+
 export function createRoutingPolicySchema(t: TFunction) {
   return z.object({
+    decision_setting: z.object({
+      enabled: z.boolean(),
+      aliases: z
+        .string()
+        .refine(validDecisionAliases, t('Invalid decision aliases')),
+    }),
     gateway_policy: z.object({
       rules: z.string().superRefine((value, context) => {
         const message = policyError(value, t)
@@ -55,6 +105,10 @@ export function routingPolicyFormValues(
   options: Record<string, string>
 ): RoutingPolicyFormValues {
   return {
+    decision_setting: {
+      enabled: options['decision_setting.enabled'] !== 'false',
+      aliases: options['decision_setting.aliases'] || '[]',
+    },
     gateway_policy: { rules: gatewayDraft(options[gatewayOption]) },
     RetryTimes: Number(options.RetryTimes),
     AutomaticRetryStatusCodes: options.AutomaticRetryStatusCodes,
@@ -79,6 +133,8 @@ export function routingPolicyOptions(
   values: RoutingPolicyFormValues
 ): Record<string, string> {
   return {
+    'decision_setting.enabled': String(values.decision_setting.enabled),
+    'decision_setting.aliases': values.decision_setting.aliases,
     [gatewayOption]: values.gateway_policy.rules,
     RetryTimes: String(values.RetryTimes),
     AutomaticRetryStatusCodes: values.AutomaticRetryStatusCodes,

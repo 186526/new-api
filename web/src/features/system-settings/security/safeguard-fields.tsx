@@ -47,8 +47,8 @@ const backendModelFields = {
   systemone: {
     model: 'sysoneModel',
     group: 'sysoneGroup',
-    modelLabel: 'System One judge model',
-    groupDescription: 'The System One judge is selected from this group.',
+    modelLabel: 'Decision model',
+    groupDescription: 'The decision model is selected from this group.',
   },
   llm: {
     model: 'llmModel',
@@ -93,7 +93,7 @@ export function BackendModelField(props: {
           </FormControl>
           <FormDescription>
             {props.systemOne
-              ? t('Only models with the systemone endpoint type.')
+              ? t('Select a decision model or an authorized alias.')
               : t('Any enabled model in the selected group.')}
           </FormDescription>
           <FormMessage />
@@ -118,7 +118,7 @@ export function BackendGroupField(props: {
         <FormItem>
           <FormLabel>
             {props.backend === 'systemone'
-              ? t('System One judge group')
+              ? t('Decision group')
               : t('LLM judge group')}
           </FormLabel>
           <FormControl>
@@ -137,7 +137,7 @@ export function BackendGroupField(props: {
               className='w-full'
               aria-label={
                 props.backend === 'systemone'
-                  ? t('System One judge group')
+                  ? t('Decision group')
                   : t('LLM judge group')
               }
             />

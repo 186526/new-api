@@ -177,6 +177,7 @@ export function GatewayDiagnostics(props: {
   isAdmin: boolean
   other: LogOtherData | null
 }) {
+  const { t } = useTranslation()
   if (!props.isAdmin) return null
   const admin = props.other?.admin_info
   const route = virtualRoute.safeParse(admin?.virtual_model)
@@ -184,6 +185,13 @@ export function GatewayDiagnostics(props: {
   const id = replayId.safeParse(admin?.replay_id)
   return (
     <>
+      {admin?.decision && (
+        <DetailSection label={t('Decision diagnostics')}>
+          <pre className='max-h-64 overflow-y-auto text-xs break-all whitespace-pre-wrap'>
+            {JSON.stringify(admin.decision, null, 2)}
+          </pre>
+        </DetailSection>
+      )}
       {route.success && <RouteReport route={route.data} />}
       {report.success && <CacheReport report={report.data} />}
       {id.success && <ReplayLinks key={id.data} id={id.data} />}

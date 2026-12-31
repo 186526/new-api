@@ -85,6 +85,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			if len(models) > 0 {
 				testModel = strings.TrimSpace(models[0])
 			}
+			if testModel == "" && channel.Type == constant.ChannelTypeTypeSafe {
+				testModel = "jev-latest"
+			}
+			if testModel == "" && channel.Type == constant.ChannelTypeSystemOneCompatible {
+				return testResult{localErr: errors.New("missing decision test model")}
+			}
 			if testModel == "" {
 				testModel = "gpt-4o-mini"
 			}
@@ -160,6 +166,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
+	if decisionChannelTest(channel, testModel, endpointType) {
+		if failure := relay.TestDecisionChannel(c, channel, testModel); failure != nil {
+			return testResult{context: c, localErr: failure, newAPIError: failure}
+		}
+		return testResult{context: c}
+	}
 	// Determine relay format based on endpoint type or request path
 	var relayFormat types.RelayFormat
 	if endpointType != "" {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
@@ -112,6 +113,15 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 	if err != nil {
 		return nil, err
 	}
+	if decisionChannelType(channel.Type) {
+		// Discovery headers may contain a provider key outside Authorization.
+		bounded := *client
+		bounded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		if bounded.Timeout == 0 || bounded.Timeout > 15*time.Second {
+			bounded.Timeout = 15 * time.Second
+		}
+		client = &bounded
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
@@ -119,6 +129,14 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status code: %d", response.StatusCode)
+	}
+	if decisionChannelType(channel.Type) {
+		const maxDiscoveryBytes = 8 << 20
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxDiscoveryBytes+1))
+		if len(body) > maxDiscoveryBytes {
+			return nil, errors.New("decision model list too large")
+		}
+		return body, err
 	}
 	return io.ReadAll(response.Body)
 }
@@ -136,6 +154,19 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		baseURL = channel.GetBaseURL()
 	}
 
+	if decisionChannelType(channel.Type) {
+		target, ok := common.ResolveDecisionTarget(channel.Type, "", channel.GetSetting().Decision)
+		if !ok {
+			return nil, errors.New("decision interface disabled")
+		}
+		if baseURL == "" {
+			baseURL = target.BaseURL
+		}
+		if baseURL == "" {
+			return nil, errors.New("decision channel requires a base URL")
+		}
+		baseURL = strings.TrimRight(baseURL, "/")
+	}
 	if channel.Type == constant.ChannelTypeOllama {
 		key := strings.TrimSpace(strings.Split(channel.Key, "\n")[0])
 		models, err := ollama.FetchOllamaModels(baseURL, key)
@@ -217,6 +248,9 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return nil, sanitizeAdvancedCustomRequestError(err, key, url)
 	}
 
+	if decisionChannelType(channel.Type) {
+		return parseDecisionModelIDs(channel.Type, body)
+	}
 	var result OpenAIModelsResponse
 	if err := common.Unmarshal(body, &result); err != nil {
 		return nil, err

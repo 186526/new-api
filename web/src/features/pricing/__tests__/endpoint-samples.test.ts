@@ -55,6 +55,23 @@ describe('Endpoint type labels', () => {
   })
 })
 
+it.each([
+  ['openai_decisions', '/v1/decisions', 'predicate'],
+  ['gemini_decisions', '/v1beta/decisions', 'noul'],
+])('uses native questions for %s', (endpoint, path, kind) => {
+  const context = sampleContext(endpoint, path)
+  for (const language of [
+    'curl',
+    'python',
+    'typescript',
+    'javascript',
+  ] as const) {
+    const sample = buildSample(language, endpoint, context)
+    expect(sample).toContain(path)
+    expect(sample).toContain(kind)
+    expect(sample).toContain('"questions"')
+  }
+})
 describe('System One code sample', () => {
   const ctx = sampleContext(ENDPOINT_TYPES.SYSTEMONE, '/systemone/v1/systemone')
 

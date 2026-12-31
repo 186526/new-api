@@ -1,4 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -18,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -198,7 +198,7 @@ describe('Playground shell', () => {
 
     expect(await screen.findByRole('tab', { name: 'Chat' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Tools' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'System One' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Decisions' })).toBeInTheDocument()
   })
 
   it('mounts the Tools and System One panels once while the chat tab is shown', async () => {
@@ -218,7 +218,7 @@ describe('Playground shell', () => {
     await user.click(await screen.findByRole('tab', { name: 'Tools' }))
     expect(screen.getByText(/tools panel/)).toBeVisible()
 
-    await user.click(screen.getByRole('tab', { name: 'System One' }))
+    await user.click(screen.getByRole('tab', { name: 'Decisions' }))
     expect(screen.getByText(/systemone panel/)).toBeVisible()
 
     await user.click(screen.getByRole('tab', { name: 'Chat' }))

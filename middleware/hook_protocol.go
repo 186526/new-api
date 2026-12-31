@@ -23,6 +23,10 @@ func SyntheticProtocolOf(c *gin.Context) hookjs.SyntheticProtocol {
 		return hookjs.SyntheticOpenAIResponses
 	}
 	switch {
+	case relayconstant.PlaygroundAPIPath(path) == "/v1/decisions":
+		return hookjs.SyntheticOpenAIDecisions
+	case relayconstant.PlaygroundAPIPath(path) == "/v1beta/decisions":
+		return hookjs.SyntheticGeminiDecisions
 	case relayconstant.IsSystemOnePath(path):
 		return hookjs.SyntheticSystemOne
 	case strings.HasPrefix(path, "/v1beta/") || strings.HasPrefix(path, "/v1/models/"):

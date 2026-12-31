@@ -6,6 +6,8 @@ type HookProtocol =
   | 'claude_messages'
   | 'gemini'
   | 'systemone'
+  | 'openai_decisions'
+  | 'gemini_decisions'
 
 /** Read-only facts about the request the gateway selected this script for. */
 interface HookInfo {
@@ -353,7 +355,31 @@ interface SessionUsage {
  cacheWriteTokens:number
 }
 
+type DecisionValue = string | boolean
+type DecisionQuestion = {name?: string; instructions: string} & (
+ | {type:'predicate'}
+ | {type:'choice'; choices:{value:DecisionValue;description?:string}[]}
+ | {type:'score'; levels:{label:string;description?:string}[]}
+)
+type DecisionAnswer = {name:string|null;confidence?:number} & (
+ | {type:'predicate'; probability:number}
+ | {type:'choice'; choice:DecisionValue; probabilities:{value:DecisionValue;probability:number}[]}
+ | {type:'score'; score:number; probabilities:{value:number;label?:string;probability:number}[]}
+ | {type:'refusal'}
+)
+type DecisionResult =
+ | {skipped_in_preview:true;valid:boolean;diagnostics:string[]}
+ | {skipped_in_preview?:false;model:string;answers:DecisionAnswer[];usage?:{input_tokens:number;output_tokens:number;total_tokens:number}}
+interface DecisionMediaRef {
+ readonly ref:string
+ readonly type:string
+ readonly mime_type?:string
+ readonly byte_size?:number
+}
+
 interface HookTools {
+ /** A live text decision is billed independently on the current API key. */
+ decide(args:{model:string;input:string;questions:DecisionQuestion[]}):Promise<DecisionResult>
  /** Search the web when the request policy permits it. */
  search(args:{query:string;count?:number}):Promise<{results:{title:string;url:string;snippet:string}[]}>
  /** Fetch a page or continue from a previous result's next_offset. */
@@ -382,11 +408,11 @@ interface FamilyBodies {
  moderation:{input?:unknown}
  realtime:{modalities?:string[];voice?:string;instructions?:string}
  task:{prompt?:string;size?:string;seconds?:unknown}
- decision:{state?:unknown;questions?:unknown}
+ decision:{state?:unknown;input?:string|unknown[];questions?:DecisionQuestion[]|Record<string,unknown>;assets?:Record<string,DecisionMediaRef>;images?:DecisionMediaRef[]}
  tool:{query?:unknown;url?:string;method?:string;params?:unknown;max_chars?:number;offset?:number}
 }
 type HookFamily=keyof FamilyBodies
-type GatewayProtocol='openai'|'claude'|'gemini'|'openai_responses'|'openai_responses_compaction'|'openai_alpha_search'|'deepseek_tools'|'openai_audio'|'openai_image'|'openai_realtime'|'rerank'|'embedding'|'systemone'|'moonshot_service'|'task'|'mj_proxy'|'mcp'|'safeguard'
+type GatewayProtocol='openai'|'claude'|'gemini'|'openai_responses'|'openai_responses_compaction'|'openai_alpha_search'|'deepseek_tools'|'openai_audio'|'openai_image'|'openai_realtime'|'rerank'|'embedding'|'systemone'|'openai_decisions'|'gemini_decisions'|'moonshot_service'|'task'|'mj_proxy'|'mcp'|'safeguard'
 interface HookRoute {
  /** Request family. Match this in on() to complete the corresponding draft fields. */
  readonly family:HookFamily

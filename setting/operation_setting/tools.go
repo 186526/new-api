@@ -42,6 +42,9 @@ const (
 // constants, not a mutable package map or operator configuration.
 func seedHardcodedToolPrices(prices map[string]float64) {
 	prices["web_search"] = defaultWebSearchToolPrice
+	// Perplexity Decisions, USD per thousand executed operations.
+	prices["search_web"] = 1
+	prices["fetch_url"] = 0.5
 	prices["web_search_preview"] = defaultWebSearchPreviewToolPrice
 	prices["file_search"] = defaultFileSearchToolPrice
 	prices["google_search"] = defaultGoogleSearchToolPrice

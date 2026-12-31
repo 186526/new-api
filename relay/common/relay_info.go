@@ -111,6 +111,10 @@ type SessionAttribution struct {
 }
 
 type RelayInfo struct {
+	DecisionContextLimit int
+	DecisionWireHash     [32]byte
+	DecisionWireTarget   string
+
 	SessionAttribution *SessionAttribution    `json:"-"`
 	SessionTokens      hosttypes.SessionUsage `json:"-"`
 

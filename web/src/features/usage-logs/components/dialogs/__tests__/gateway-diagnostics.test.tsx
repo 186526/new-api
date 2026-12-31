@@ -29,6 +29,12 @@ import { GatewayDiagnostics } from '../gateway-diagnostics'
 
 const other = {
   admin_info: {
+    decision: {
+      provider: 'typesafe',
+      model: 'jev-latest',
+      protocol: 'systemone',
+      attempts: [{ diagnostics: [{ code: 'decision_messages_flattened' }] }],
+    },
     replay_id: 'snap1',
     virtual_model: {
       name: 'coding-auto',
@@ -63,6 +69,9 @@ it('links the admin to the snapshot by ID only and displays cache differences', 
     <RouterContextProvider router={router}>
       <GatewayDiagnostics isAdmin other={other} />
     </RouterContextProvider>
+  )
+  expect(screen.getByText(/decision_messages_flattened/)).toHaveTextContent(
+    'jev-latest'
   )
   expect(screen.getByText('/tools/0')).toBeVisible()
   expect(screen.getByText('0')).toBeVisible()

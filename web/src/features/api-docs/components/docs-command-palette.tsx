@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { defaultFilter } from 'cmdk'
 import { SearchIcon } from 'lucide-react'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -29,13 +30,15 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
+import { lifecycleNames } from '@/features/system-settings/hooks/lifecycle-examples'
 import { isModalPanelOpen, keyLandsInTextField } from '@/lib/keyboard'
 
-import type { ApiGuideAnchor, ApiProtocolId } from '../constants'
+import type { ApiProtocolId } from '../constants'
 import {
   buildCommandIndex,
   highlightSection,
   type DocsCommand,
+  type OpenGuide,
   type SupportedEndpointMap,
 } from '../lib/command-index'
 
@@ -50,8 +53,22 @@ type DocsCommandPaletteProps = {
    */
   onOpenSection: (anchor: ApiProtocolId) => void
   /** Opens one guide section, which the page scrolls to below the protocols. */
-  onOpenGuide?: (anchor: ApiGuideAnchor) => void
+  onOpenGuide?: OpenGuide
   supportedEndpoint?: SupportedEndpointMap
+}
+
+function filterCommand(
+  value: string,
+  search: string,
+  keywords?: string[]
+): number {
+  if (!value.startsWith('guide:') || !keywords?.length) {
+    return defaultFilter(value, search, keywords)
+  }
+  // Joining unrelated lifecycle names lets a fuzzy search for "replay" match Hooks.
+  return Math.max(
+    ...keywords.map((keyword) => defaultFilter(value, search, [keyword]))
+  )
 }
 
 function ResultItem(props: { command: DocsCommand } & { onOpen: () => void }) {
@@ -89,6 +106,7 @@ function ResultItem(props: { command: DocsCommand } & { onOpen: () => void }) {
  */
 export function DocsCommandPalette(props: DocsCommandPaletteProps) {
   const { t } = useTranslation()
+  const searchInput = useRef<HTMLInputElement>(null)
   const groups = useMemo(
     () => buildCommandIndex(t, props.supportedEndpoint),
     [t, props.supportedEndpoint]
@@ -133,8 +151,9 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
       })}
       className='sm:max-w-lg!'
     >
-      <Command>
+      <Command filter={filterCommand}>
         <CommandInput
+          ref={searchInput}
           placeholder={t('apiDocs.palette.placeholder', {
             defaultValue: 'Search protocols, endpoints and clients',
           })}
@@ -152,9 +171,15 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
                   key={command.id}
                   command={command}
                   onOpen={() => {
+                    const query = searchInput.current?.value
+                      .trim()
+                      .toLowerCase()
                     onOpenChange(false)
                     if (command.to) {
-                      props.onOpenGuide?.(command.to)
+                      const example = lifecycleNames.find(
+                        (name) => name.toLowerCase() === query
+                      )
+                      props.onOpenGuide?.(command.to, example)
                       return
                     }
                     props.onOpenSection(command.anchor)

@@ -64,7 +64,8 @@ export function SystemOneBodyExample() {
       <ul className='text-muted-foreground flex list-disc flex-col gap-1 ps-5 text-sm'>
         <li>
           {t('apiDocs.systemone.fieldModel', {
-            defaultValue: 'model: a jev-* decision model.',
+            defaultValue:
+              'model identifies an authorized decision model or alias.',
           })}
         </li>{' '}
         <li>

@@ -95,6 +95,7 @@ const SWITCH_FIELDS: Array<{
     | 'allowSearch'
     | 'allowFetch'
     | 'allowSafeguard'
+    | 'allowDecide'
   label: string
   description: string
 }> = [
@@ -122,6 +123,11 @@ const SWITCH_FIELDS: Array<{
     name: 'allowFetch',
     label: 'Allow page fetch',
     description: 'Scripts may fetch pages through the gateway.',
+  },
+  {
+    name: 'allowDecide',
+    label: 'Allow decision calls',
+    description: 'Each call is billed separately.',
   },
   {
     name: 'allowSafeguard',

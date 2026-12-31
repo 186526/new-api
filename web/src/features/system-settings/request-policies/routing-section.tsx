@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
+import { JsonCodeEditor } from '@/components/json-code-editor'
 import { LoadingState } from '@/components/loading-state'
 import { Accordion } from '@/components/ui/accordion'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -94,6 +95,13 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
     const delta = Object.fromEntries(
       Object.entries(next).filter(([key, value]) => {
         const previous = props.config.options[key]
+        if (
+          key.startsWith('decision_setting.') &&
+          previous == null &&
+          value === routingPolicyOptions(defaults)[key]
+        ) {
+          return false
+        }
         if (key === gatewayOption) {
           return gatewayDraft(value) !== gatewayDraft(previous)
         }
@@ -152,6 +160,7 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
           />
           <RetrySection />
           <GatewayPolicyEditor />
+          <DecisionRouting />
           {mutation.isError ? (
             <p role='alert' className='text-destructive text-sm'>
               {mutation.error.message}
@@ -168,6 +177,70 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
         </div>
       </div>
     </Form>
+  )
+}
+
+const aliasExample = JSON.stringify(
+  [
+    {
+      name: 'decision-fast',
+      members: [
+        { model: 'gpt-6-luna', provider: 'openai' },
+        { model: 'jev-latest', provider: 'typesafe' },
+      ],
+      cross_provider_failover: false,
+    },
+  ],
+  null,
+  2
+)
+
+function DecisionRouting() {
+  const { t } = useTranslation()
+  const { control } = useFormContext<RoutingPolicyFormValues>()
+  return (
+    <SettingsCard title={t('Decision models')} className='shadow-none'>
+      <FormField
+        control={control}
+        name='decision_setting.enabled'
+        render={({ field }) => (
+          <SettingsSwitchField
+            controlId='decision_setting.enabled'
+            checked={field.value}
+            onCheckedChange={field.onChange}
+            label={t('Decision API')}
+          />
+        )}
+      />
+      <FormField
+        control={control}
+        name='decision_setting.aliases'
+        render={({ field }) => (
+          <FormItem className='mt-4'>
+            <FormLabel htmlFor='decision-aliases'>
+              {t('Decision aliases (JSON)')}
+            </FormLabel>
+            <JsonCodeEditor
+              id='decision-aliases'
+              name={field.name}
+              ariaLabel={t('Decision aliases (JSON)')}
+              value={field.value}
+              onChange={field.onChange}
+              onBlur={field.onBlur}
+              textareaRef={field.ref}
+              heightClassName='h-48'
+            />
+            <FormMessage />
+            <details>
+              <summary className='cursor-pointer text-sm'>
+                {t('Example')}
+              </summary>
+              <pre className='overflow-auto text-xs'>{aliasExample}</pre>
+            </details>
+          </FormItem>
+        )}
+      />
+    </SettingsCard>
   )
 }
 

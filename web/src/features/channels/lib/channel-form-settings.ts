@@ -42,6 +42,7 @@ import {
   readOptionalAmount,
   readWebSearchProvider,
 } from './channel-form-values'
+import { decisionChannelTypes } from './decision-settings'
 import { parseModelsString } from './model-mapping-validation'
 import { supportsResponsesCompactionMode } from './responses-compaction'
 import { supportsResponsesWebSocket } from './responses-websocket'
@@ -84,6 +85,15 @@ export function buildSettingJSON(
     system_prompt_override: formData.system_prompt_override || false,
   }
 
+  if (
+    (formData.decision ||
+      (formData.decisionModels?.trim() &&
+        formData.decisionModels.trim() !== '{}')) &&
+    decisionChannelTypes.has(formData.type)
+  ) {
+    const models: unknown = JSON.parse(formData.decisionModels?.trim() || '{}')
+    settingObj.decision = { ...formData.decision, models }
+  }
   if (formData.type === 1) {
     settingObj.balance_source =
       formData.balance_source === 'commandcode' ? 'commandcode' : ''

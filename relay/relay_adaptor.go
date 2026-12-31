@@ -19,6 +19,7 @@ import (
 	"github.com/186526/new-api/relay/channel/codex"
 	"github.com/186526/new-api/relay/channel/cohere"
 	"github.com/186526/new-api/relay/channel/coze"
+	decisionadapter "github.com/186526/new-api/relay/channel/decision"
 	"github.com/186526/new-api/relay/channel/deepseek"
 	"github.com/186526/new-api/relay/channel/dify"
 	"github.com/186526/new-api/relay/channel/gemini"
@@ -50,6 +51,10 @@ import (
 
 func GetAdaptor(apiType int) channel.Adaptor {
 	switch apiType {
+	case constant.APITypeTypeSafe:
+		return &decisionadapter.Adaptor{}
+	case constant.APITypeSystemOneCompatible:
+		return &decisionadapter.Adaptor{Compatible: true}
 	case constant.APITypeAli:
 		return &ali.Adaptor{}
 	case constant.APITypeAnthropic:

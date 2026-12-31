@@ -15,6 +15,7 @@ import (
 	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/pkg/hookjs"
 	"github.com/186526/new-api/pkg/telemetry"
+	"github.com/186526/new-api/relaykit/ir"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/setting/model_setting"
 	"github.com/186526/new-api/setting/safeguard_setting"
@@ -377,7 +378,7 @@ func runOneRequestHook(c *gin.Context, item hookScope, body []byte) (*hookReject
 			return nil, nil, body
 		}
 		c.Set(hookRejectionKey, true)
-		synthetic := &hookjs.SyntheticRespond{Protocol: SyntheticProtocolOf(c), Body: result.Body, Stream: requestStreams(body)}
+		synthetic := &hookjs.SyntheticRespond{Protocol: SyntheticProtocolOf(c), Body: result.Body, Stream: hookRoute(c).Family != ir.Decision && requestStreams(body)}
 		return nil, synthetic, body
 	case hookjs.RequestActionRewrite, hookjs.RequestActionPass:
 		if result.Action == hookjs.RequestActionPass {

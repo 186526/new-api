@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { DecisionProtocol } from '@/lib/decision-protocols'
+
 // ============================================================================
 // Model Types
 // ============================================================================
@@ -28,6 +30,16 @@ import { z } from 'zod'
 interface BoundChannel {
   name: string
   type: number
+  decisions?: {
+    model: string
+    provider: string
+    protocol: DecisionProtocol
+    question_types?: string[]
+    media?: string[]
+    max_questions?: number
+    max_images?: number
+    context?: number
+  }[]
 }
 
 /**

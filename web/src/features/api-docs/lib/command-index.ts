@@ -20,6 +20,11 @@ import type { TFunction } from 'i18next'
 import { useSyncExternalStore } from 'react'
 
 import {
+  lifecycleNames,
+  type Lifecycle,
+} from '@/features/system-settings/hooks/lifecycle-examples'
+
+import {
   API_GUIDE_ANCHORS,
   API_PROTOCOLS,
   CLIENT_ROUTES,
@@ -30,8 +35,15 @@ import {
   type ApiProtocolDoc,
   type ApiProtocolId,
 } from '../constants'
-import { clientRouteLabel, endpointDescription, protocolTitle } from './copy'
+import {
+  clientRouteLabel,
+  endpointDescription,
+  guideTitle,
+  protocolTitle,
+} from './copy'
 import { resolveEndpointPath } from './models'
+
+export type OpenGuide = (anchor: ApiGuideAnchor, example?: Lifecycle) => void
 
 type DocsCommandKind = 'protocol' | 'endpoint' | 'client' | 'guide'
 
@@ -168,6 +180,21 @@ const GUIDE_COMMANDS: Record<
   ApiGuideAnchor,
   { detail: string; keywords: string[] }
 > = {
+  decisions: {
+    detail: 'docs/decisions',
+    keywords: [
+      'decisions',
+      '/v1/decisions',
+      '/v1beta/decisions',
+      '/v1/systemone',
+      'ctx.tools.decide',
+      'predicate',
+      'noul',
+      'jev',
+      'clef',
+      'gpt-6-luna',
+    ],
+  },
   replay: {
     detail: 'docs#replay',
     keywords: [
@@ -188,21 +215,25 @@ const GUIDE_COMMANDS: Record<
       'hook',
       'hooks',
       'hookjs',
+      'hookts',
       'typescript',
       'requestHook',
       'responseHook',
       'redactHook',
       'user-hooks',
+      'lifecycle',
+      'hook_script_key',
+      'hook_mode',
+      'hook_on_error',
+      'quickjs',
+      ...lifecycleNames,
     ],
   },
 }
 
 function guideCommands(t: TFunction): DocsCommand[] {
   return API_GUIDE_ANCHORS.map((anchor) => {
-    const label =
-      anchor === 'replay'
-        ? t('apiDocs.nav.replay', { defaultValue: 'Replay guide' })
-        : t('apiDocs.nav.hooks', { defaultValue: 'Hook script guide' })
+    const label = guideTitle(t, anchor)
     return {
       id: `guide:${anchor}`,
       kind: 'guide',

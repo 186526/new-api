@@ -31,9 +31,7 @@ func ReadSystemOneMultipart(ctx *gin.Context) (SystemOneMultipartRequest, []syst
 	if len(problems) > 0 {
 		return SystemOneMultipartRequest{}, problems, nil
 	}
-	if len(body) > systemone.MaxRequestBodyBytes {
-		return SystemOneMultipartRequest{}, nil, ErrRequestBodyTooLarge
-	}
+	// The in-memory base64 representation may exceed the multipart wire limit.
 
 	request := SystemOneMultipartRequest{Body: body}
 	if err := Unmarshal(body, &request); err != nil {

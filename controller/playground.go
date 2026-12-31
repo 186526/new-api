@@ -93,6 +93,10 @@ func setupPlaygroundContext(c *gin.Context) *types.NewAPIError {
 // relay starts. A System One request answers in its own document family; every
 // other one answers in the OpenAI family the console reads.
 func writePlaygroundError(c *gin.Context, newAPIError *types.NewAPIError) {
+	if common.ErrorShapeOf(c) == common.ErrorShapeGemini {
+		common.WriteGeminiError(c, newAPIError.StatusCode, newAPIError.Error())
+		return
+	}
 	if common.AnswersInTypeSafeShape(c) {
 		common.WriteTypeSafeError(c, newAPIError.StatusCode, newAPIError.Error())
 		return

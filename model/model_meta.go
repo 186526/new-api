@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/dto"
 
 	"gorm.io/gorm"
 )
@@ -27,9 +28,16 @@ const (
 	ModelSquarePartial     ModelSquareState = "partial"
 )
 
+type BoundDecision struct {
+	Model    string `json:"model"`
+	Provider string `json:"provider"`
+	Protocol string `json:"protocol"`
+	dto.DecisionLimits
+}
 type BoundChannel struct {
-	Name string `json:"name"`
-	Type int    `json:"type"`
+	Decisions []BoundDecision `json:"decisions,omitempty" gorm:"-"`
+	Name      string          `json:"name"`
+	Type      int             `json:"type"`
 }
 
 type Model struct {
@@ -415,13 +423,14 @@ func GetAllModels(offset int, limit int) ([]*Model, error) {
 // ModelConnection describes an enabled route independently of catalog visibility or price.
 type ModelConnection struct {
 	AbilityWithChannel
-	ChannelName string `json:"channel_name"`
+	ChannelSetting *string `json:"-"`
+	ChannelName    string  `json:"channel_name"`
 }
 
 func GetModelConnections() ([]ModelConnection, error) {
 	var connections []ModelConnection
 	err := DB.Table("abilities").
-		Select("abilities.*, channels.type as channel_type, channels.name as channel_name").
+		Select("abilities.*, channels.type as channel_type, channels.name as channel_name, channels.setting as channel_setting").
 		Joins("JOIN channels ON abilities.channel_id = channels.id").
 		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled).
 		Order("abilities.model, abilities.channel_id").

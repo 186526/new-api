@@ -40,6 +40,7 @@ import { Switch } from '@/components/ui/switch'
 
 import { AntigravityImpersonationSetting } from '../antigravity-impersonation-setting'
 import { BalanceSourceSetting } from '../balance-source-setting'
+import { DecisionSetting } from '../decision-setting'
 import { MistralAffinityModeSetting } from '../mistral-affinity-mode-setting'
 import { MistralBillingLedgerSetting } from '../mistral-billing-ledger-setting'
 import { ChannelDetectionFields } from './channel-detection-fields'
@@ -400,6 +401,10 @@ export function ChannelTransportFields({ editor }: { editor: ChannelEditor }) {
           disabled={sensitiveLocked}
           className='space-y-4 disabled:opacity-60'
         >
+          <DecisionSetting
+            channelType={currentType}
+            disabled={isSubmitting || sensitiveLocked}
+          />
           {taskPollingFields}
           <BalanceSourceSetting
             channelType={currentType}

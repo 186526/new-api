@@ -24,18 +24,8 @@ func DownloadCompressionImage(ctx context.Context, target string, limit int64) (
 	if err != nil {
 		return nil, "", image_compress.ErrRemoteImage
 	}
-	check := func(target *url.URL) error {
-		if target.Scheme != "https" || target.User != nil || target.Hostname() == "" || net.ParseIP(target.Hostname()) != nil {
-			return image_compress.ErrRemoteImage
-		}
-		port := 443
-		if target.Port() != "" {
-			port, _ = strconv.Atoi(target.Port())
-		}
-		return protection.ValidateNetworkTarget(target.Hostname(), port)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil || check(req.URL) != nil {
+	if err != nil || validateImageLocation(protection, req.URL) != nil {
 		return nil, "", image_compress.ErrRemoteImage
 	}
 	dialer := protectedFetchDialer{
@@ -44,13 +34,7 @@ func DownloadCompressionImage(ctx context.Context, target string, limit int64) (
 		getProtection: func() (*common.SSRFProtection, bool, error) { return protection, true, nil },
 	}
 	transport := &http.Transport{DialContext: dialer.DialContext, DisableCompression: true, DisableKeepAlives: true}
-	client := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return image_compress.ErrRemoteImage
-		}
-		next.Header.Del("Referer")
-		return check(next.URL)
-	}}
+	client := &http.Client{Transport: transport, CheckRedirect: imageRedirectPolicy(protection)}
 	req.Header.Set("Accept", "image/*")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -75,4 +59,25 @@ func DownloadCompressionImage(ctx context.Context, target string, limit int64) (
 		return nil, "", image_compress.ErrImageLimit
 	}
 	return raw, mime, nil
+}
+
+func validateImageLocation(protection *common.SSRFProtection, target *url.URL) error {
+	if target.Scheme != "https" || target.User != nil || target.Hostname() == "" || net.ParseIP(target.Hostname()) != nil {
+		return image_compress.ErrRemoteImage
+	}
+	port := 443
+	if target.Port() != "" {
+		port, _ = strconv.Atoi(target.Port())
+	}
+	return protection.ValidateNetworkTarget(target.Hostname(), port)
+}
+
+func imageRedirectPolicy(protection *common.SSRFProtection) func(*http.Request, []*http.Request) error {
+	return func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return image_compress.ErrRemoteImage
+		}
+		next.Header.Del("Referer")
+		return validateImageLocation(protection, next.URL)
+	}
 }

@@ -81,3 +81,20 @@ func frameData(t *testing.T, frame []byte) string {
 	t.Fatalf("frame has no data line: %q", frame)
 	return ""
 }
+
+func TestDecisionSyntheticShapes(t *testing.T) {
+	require.JSONEq(t, `{"error":{"code":403,"message":"denied","status":"PERMISSION_DENIED"}}`, string(SyntheticErrorBody(SyntheticGeminiDecisions, 403, "denied")))
+	ordered := []byte(`{"answers":[{"type":"predicate","probability":0.5}]}`)
+	named := []byte(`{"answers":{"q":{"type":"noul","noul":0.5}}}`)
+	for _, protocol := range []SyntheticProtocol{SyntheticOpenAIDecisions, SyntheticGeminiDecisions, SyntheticSystemOne} {
+		valid, invalid := named, ordered
+		if protocol == SyntheticOpenAIDecisions {
+			valid, invalid = ordered, named
+		}
+		_, err := syntheticDocument(protocol, valid)
+		require.NoError(t, err)
+		_, err = syntheticDocument(protocol, invalid)
+		require.ErrorIs(t, err, ErrSyntheticBody)
+	}
+	require.JSONEq(t, `{"detail":{"error_type":"hook_rejection","message":"denied"}}`, string(SyntheticErrorBody(SyntheticSystemOne, 403, "denied")))
+}

@@ -2,6 +2,8 @@ package model
 
 import (
 	"cmp"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/dto"
 	"maps"
 	"slices"
 )
@@ -82,7 +84,12 @@ func (metadata *Model) fillRoutes(byName map[string][]*ModelConnection, pricing 
 		}
 		for _, connection := range byName[name] {
 			groups[connection.Group] = struct{}{}
-			channels[connection.ChannelId] = BoundChannel{Name: connection.ChannelName, Type: connection.ChannelType}
+			bound := channels[connection.ChannelId]
+			bound.Name, bound.Type = connection.ChannelName, connection.ChannelType
+			if len(bound.Decisions) == 0 || bound.Decisions[len(bound.Decisions)-1].Model != name {
+				bound.addDecision(name, connection.ChannelSetting)
+			}
+			channels[connection.ChannelId] = bound
 		}
 		for _, endpoint := range pricing.endpointTypes[name] {
 			endpoints[string(endpoint)] = struct{}{}
@@ -101,4 +108,16 @@ func (metadata *Model) fillRoutes(byName map[string][]*ModelConnection, pricing 
 	metadata.EnableGroups = slices.Sorted(maps.Keys(groups))
 	metadata.SupportedEndpoints = slices.Sorted(maps.Keys(endpoints))
 	metadata.QuotaTypes = slices.Sorted(maps.Keys(quotas))
+}
+
+func (bound *BoundChannel) addDecision(name string, raw *string) {
+	var settings dto.ChannelSettings
+	if raw != nil && *raw != "" && common.Unmarshal([]byte(*raw), &settings) != nil {
+		return
+	}
+	target, ok := common.ResolveDecisionTarget(bound.Type, name, settings.Decision)
+	if !ok {
+		return
+	}
+	bound.Decisions = append(bound.Decisions, BoundDecision{Model: name, Provider: target.Provider, Protocol: target.Protocol, DecisionLimits: common.DecisionModelLimits(settings, name, name)})
 }

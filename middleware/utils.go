@@ -24,7 +24,9 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		Message:    message,
 		StatusCode: statusCode,
 	}) {
-		if common.AnswersInTypeSafeShape(c) {
+		if common.ErrorShapeOf(c) == common.ErrorShapeGemini {
+			common.WriteGeminiError(c, statusCode, message)
+		} else if common.AnswersInTypeSafeShape(c) {
 			common.WriteTypeSafeError(c, statusCode, message)
 		} else if answersInClaudeShape(c) {
 			c.JSON(statusCode, gin.H{

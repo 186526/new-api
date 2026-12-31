@@ -47,6 +47,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
 import { PricingConversionDialog } from '@/features/model-pricing/pricing-conversion-dialog'
@@ -260,10 +261,33 @@ export const ModelPricingEditorPanel = forwardRef<
                             disabled={isEditMode}
                           />
                         </FormControl>
+                        {!isEditMode && (
+                          <FieldLabel>
+                            <Switch
+                              checked={
+                                field.value?.startsWith('decisions/') ?? false
+                              }
+                              onCheckedChange={(enabled) =>
+                                field.onChange(
+                                  enabled
+                                    ? `decisions/${field.value ?? ''}`
+                                    : (field.value ?? '').slice(
+                                        'decisions/'.length
+                                      )
+                                )
+                              }
+                            />
+                            {t('Decision API pricing')}
+                          </FieldLabel>
+                        )}
                         <FormDescription>
-                          {t(
-                            'The exact model identifier as used in API requests.'
-                          )}
+                          {field.value?.startsWith('decisions/')
+                            ? t(
+                                'Use decisions/model for per-interface pricing.'
+                              )
+                            : t(
+                                'The exact model identifier as used in API requests.'
+                              )}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>

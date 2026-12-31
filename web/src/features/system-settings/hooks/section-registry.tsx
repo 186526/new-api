@@ -34,6 +34,7 @@ function userHookDefaults(settings: AdminHookSettings) {
     'user_hook.allow_search': settings['user_hook.allow_search'],
     'user_hook.allow_fetch': settings['user_hook.allow_fetch'],
     'user_hook.allow_safeguard': settings['user_hook.allow_safeguard'],
+    'user_hook.allow_decide': settings['user_hook.allow_decide'],
     'user_hook.allowed_groups': settings['user_hook.allowed_groups'],
   }
 }

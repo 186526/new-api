@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { z } from 'zod'
 
 import {
+  CHANNEL_TYPE_SYSTEM_ONE_COMPATIBLE,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -39,17 +40,21 @@ export function refineConnectionRequirements(
   data: ChannelFormBaseValues,
   ctx: z.RefinementCtx
 ): void {
+  const requiresEndpoint =
+    data.type === CHANNEL_TYPE_SYSTEM_ONE_COMPATIBLE &&
+    ['', 'dynamo', 'foundry'].includes(data.decision?.provider ?? '')
   if (
-    [
-      3,
-      8,
-      36,
-      45,
-      CHANNEL_TYPE_NEW_API,
-      CHANNEL_TYPE_TASK_PLUGIN,
-      CHANNEL_TYPE_VLLM,
-      CHANNEL_TYPE_SGLANG,
-    ].includes(data.type) &&
+    (requiresEndpoint ||
+      [
+        3,
+        8,
+        36,
+        45,
+        CHANNEL_TYPE_NEW_API,
+        CHANNEL_TYPE_TASK_PLUGIN,
+        CHANNEL_TYPE_VLLM,
+        CHANNEL_TYPE_SGLANG,
+      ].includes(data.type)) &&
     !data.base_url?.trim()
   ) {
     addRequiredIssue(

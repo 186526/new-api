@@ -14,6 +14,7 @@ import (
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/setting"
 	"github.com/186526/new-api/setting/config"
+	"github.com/186526/new-api/setting/decision_setting"
 	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/186526/new-api/setting/image_compression_setting"
 	"github.com/186526/new-api/setting/operation_setting"
@@ -26,6 +27,7 @@ import (
 // settings API. It is rebuilt from the option map on every option write, so
 // the runtime globals updated by the same write never disagree with it.
 type RequestPolicySnapshot struct {
+	Decision         *decision_setting.Policy
 	Gateway          gatewaypolicy.Policy
 	Affinity         operation_setting.ChannelAffinitySetting
 	RetryTimes       int
@@ -44,7 +46,7 @@ var requestPolicyOptionMutex sync.Mutex
 var requestPolicyDefaults = requestPolicyDefaultOptions()
 
 func requestPolicyDefaultOptions() map[string]string {
-	defaults := make(map[string]string)
+	defaults := map[string]string{decision_setting.EnabledKey: "true", decision_setting.AliasesKey: "[]"}
 	for prefix, value := range map[string]any{
 		"channel_affinity_setting.":      operation_setting.GetChannelAffinitySetting(),
 		"monitor_setting.":               operation_setting.GetMonitorSetting(),
@@ -82,7 +84,7 @@ func requestPolicyDefaultOptions() map[string]string {
 }
 
 func isRequestPreprocessingOption(key string) bool {
-	return key == gatewaypolicy.OptionKey || strings.HasPrefix(key, image_compression_setting.Prefix) ||
+	return key == decision_setting.EnabledKey || key == decision_setting.AliasesKey || key == gatewaypolicy.OptionKey || strings.HasPrefix(key, image_compression_setting.Prefix) ||
 		strings.HasPrefix(key, "redaction_setting.") || key == reasoning.AutoEffortOptionKey
 }
 
@@ -248,6 +250,15 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	if err != nil {
 		return nil, err
 	}
+	snapshot.Decision, err = decision_setting.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, route := range snapshot.Gateway.Routes {
+		if _, duplicate := snapshot.Decision.Aliases[route.Name]; duplicate {
+			return nil, fmt.Errorf("conflicting decision alias %q", route.Name)
+		}
+	}
 	return snapshot, nil
 }
 
@@ -276,6 +287,7 @@ func publishRequestPolicy(snapshot *RequestPolicySnapshot) error {
 	}
 	requestPolicySnapshot.Store(snapshot)
 	gatewaypolicy.Publish(snapshot.Gateway)
+	decision_setting.Publish(snapshot.Decision)
 	return nil
 }
 
@@ -313,6 +325,9 @@ func UpdateRequestPolicyOptions(values map[string]string) error {
 		return err
 	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := snapshot.validateDecisionNames(tx); err != nil {
+			return err
+		}
 		for key, value := range values {
 			option := Option{Key: key}
 			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
@@ -335,4 +350,22 @@ func UpdateRequestPolicyOptions(values map[string]string) error {
 		}
 	}
 	return publishRequestPolicy(snapshot)
+}
+
+func (snapshot *RequestPolicySnapshot) validateDecisionNames(tx *gorm.DB) error {
+	if snapshot == nil || len(snapshot.Decision.Aliases) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(snapshot.Decision.Aliases))
+	for name := range snapshot.Decision.Aliases {
+		names = append(names, name)
+	}
+	var conflicts []string
+	if err := tx.Model(&Ability{}).Where("model IN ?", names).Limit(1).Pluck("model", &conflicts).Error; err != nil {
+		return err
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("decision alias conflicts with a channel model %q", conflicts[0])
+	}
+	return nil
 }

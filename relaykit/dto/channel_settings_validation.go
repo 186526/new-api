@@ -14,6 +14,9 @@ func (s *ChannelSettings) ValidateHTTPTransport() error {
 	if s == nil {
 		return nil
 	}
+	if err := s.Decision.Validate(); err != nil {
+		return err
+	}
 	protocol := strings.ToLower(strings.TrimSpace(s.HTTPProtocol))
 	switch protocol {
 	case "", HTTPProtocolAuto, HTTPProtocolHTTP1:

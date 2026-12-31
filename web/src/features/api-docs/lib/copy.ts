@@ -23,11 +23,23 @@ import type {
   ApiClientRouteId,
   ApiEndpointAuth,
   ApiEndpointStream,
+  ApiGuideAnchor,
   ApiProtocolFilter,
   ApiProtocolGroupId,
   ApiProtocolId,
   ApiQuickStartEntry,
 } from '../constants'
+
+export function guideTitle(t: TFunction, guide: ApiGuideAnchor): string {
+  switch (guide) {
+    case 'replay':
+      return t('apiDocs.nav.replay', { defaultValue: 'Replay guide' })
+    case 'hooks':
+      return t('apiDocs.nav.hooks', { defaultValue: 'Hook script guide' })
+    case 'decisions':
+      return t('apiDocs.nav.decisions', { defaultValue: 'Decisions' })
+  }
+}
 
 /**
  * Every user-visible string on the page, written as a literal `t()` call.
@@ -177,7 +189,7 @@ export function protocolNote(t: TFunction, id: ApiProtocolId): string {
     case 'systemone':
       return t('apiDocs.protocol.systemone.note', {
         defaultValue:
-          'Decision models are named jev-*. Only this contract serves them; a chat endpoint refuses them.',
+          'Use an authorized decision model or alias with System One, OpenAI Decisions or Gemini Decisions.',
       })
     case 'moonshot-service':
       return t('apiDocs.protocol.moonshotService.note', {

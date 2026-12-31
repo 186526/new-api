@@ -1,6 +1,7 @@
 package model
 
 import (
+	"github.com/186526/new-api/common"
 	"slices"
 	"strings"
 
@@ -18,6 +19,7 @@ func acceptsChannel(channel *Channel, predicates []func(*Channel) bool) bool {
 }
 
 var filterEvalOrder = []dto.ChannelFilterKind{
+	dto.FilterDecision,
 	dto.FilterRequestPath,
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
@@ -102,6 +104,19 @@ func candidatePassesKindFilters(ch *Channel, exists bool, modelName string, kind
 
 func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilter) bool {
 	switch filter.Kind {
+	case dto.FilterDecision:
+		cfg := ch.GetSetting().Decision
+		target, ok := common.LegacyDecisionTarget(ch.Type, modelName, cfg, filter.AllowLegacyDecision)
+		if !ok || filter.DecisionProvider != "" && target.Provider != filter.DecisionProvider {
+			return false
+		}
+		if filter.DecisionRegion != "" && (cfg == nil || cfg.Region != filter.DecisionRegion) || filter.DecisionNoStore && cfg != nil && cfg.Store {
+			return false
+		}
+		if ch.Type == constant.ChannelTypeVLLM {
+			return true
+		}
+		return channelMatchesFilter(ch, modelName, dto.ChannelFilter{Kind: dto.FilterRequestPath, RequestPath: target.Path})
 	case dto.FilterRequestPath:
 		if filter.RequestPath == "" {
 			return true

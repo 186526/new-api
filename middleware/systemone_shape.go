@@ -13,7 +13,9 @@ import (
 // shape the caller's client parses.
 func SystemOneErrorShape() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if relayconstant.IsSystemOnePath(c.Request.URL.Path) {
+		if relayconstant.PlaygroundAPIPath(c.Request.URL.Path) == "/v1beta/decisions" {
+			common.SetErrorShape(c, common.ErrorShapeGemini)
+		} else if relayconstant.IsSystemOnePath(c.Request.URL.Path) {
 			common.SetErrorShape(c, common.ErrorShapeTypeSafe)
 		}
 		c.Next()

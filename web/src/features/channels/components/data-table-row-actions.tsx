@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
 import {
   MoreHorizontal,
@@ -57,6 +57,9 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { api } from '@/lib/api'
+import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { MODEL_FETCHABLE_TYPES } from '../constants'
@@ -84,6 +87,34 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { setOpen, setCurrentRow, upstream } = useChannels()
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
+  const modelNames =
+    channel.models
+      ?.split(',')
+      .map((name) => name.trim())
+      .filter(Boolean) ?? []
+  const hasJev = modelNames.some((model) => model.startsWith('jev'))
+  const jevOnly = hasJev && modelNames.every((model) => model.startsWith('jev'))
+  const restore = channel.type === 65
+  const migrationTitle = restore
+    ? t('Restore OpenAI')
+    : t('Convert to TypeSafe')
+  const [migrateOpen, setMigrateOpen] = useState(false)
+  const migrate = useMutation({
+    mutationFn: async () => {
+      const result = await api.post<{ success: boolean; message?: string }>(
+        `/api/channel/${channel.id}/typesafe`,
+        { confirm: true, restore }
+      )
+      return requireServerSuccess(result.data)
+    },
+    onError: (error) => handleServerError(error),
+    onSuccess: () => {
+      setMigrateOpen(false)
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+    },
+  })
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [learningOpen, setLearningOpen] = useState(false)
   const canRead = hasPermission(
@@ -279,6 +310,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuItem>
           )}
 
+          {canEditSensitive && (channel.type === 1 || restore) && jevOnly && (
+            <DropdownMenuItem onClick={() => setMigrateOpen(true)}>
+              {migrationTitle}
+            </DropdownMenuItem>
+          )}
+          {canEditSensitive && channel.type === 1 && hasJev && !jevOnly && (
+            <DropdownMenuItem disabled>
+              {t('Use separate channels for Jev and other models.')}
+            </DropdownMenuItem>
+          )}
           {/* Test Connection */}
           <DropdownMenuItem onClick={handleTest}>
             {t('Test Connection')}
@@ -390,6 +431,22 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         />
       )}
 
+      {migrateOpen && (
+        <ConfirmDialog
+          open={migrateOpen}
+          onOpenChange={setMigrateOpen}
+          title={migrationTitle}
+          desc={
+            restore
+              ? t('Restore the OpenAI channel type?')
+              : t('Confirm that {{channel}} connects to TypeSafe.', {
+                  channel: channel.base_url || channel.name,
+                })
+          }
+          handleConfirm={() => migrate.mutate()}
+          isLoading={migrate.isPending}
+        />
+      )}
       <ConfirmDialog
         open={deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}

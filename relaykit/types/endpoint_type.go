@@ -14,6 +14,8 @@ const (
 	EndpointTypeDeepSeekToolsFetch    EndpointType = "deepseek-tools-fetch"
 	EndpointTypeMoonshotServiceSearch EndpointType = "moonshot-service-search"
 	EndpointTypeMoonshotServiceFetch  EndpointType = "moonshot-service-fetch"
+	EndpointTypeOpenAIDecisions       EndpointType = "openai_decisions"
+	EndpointTypeGeminiDecisions       EndpointType = "gemini_decisions"
 	EndpointTypeSystemOne             EndpointType = "systemone"
 	EndpointTypeAnthropic             EndpointType = "anthropic"
 	EndpointTypeGemini                EndpointType = "gemini"

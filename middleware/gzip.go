@@ -51,7 +51,11 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			return
 		}
 		systemOne := relayconstant.IsSystemOnePath(c.Request.URL.Path)
-		limit := requestBodyCeiling(systemOne)
+		path := relayconstant.PlaygroundAPIPath(c.Request.URL.Path)
+		if path == "/v1beta/decisions" {
+			common.SetErrorShape(c, common.ErrorShapeGemini)
+		}
+		limit := requestBodyCeiling(systemOne || path == "/v1/decisions" || path == "/v1beta/decisions")
 		// http.Request.ContentLength stops describing the request once the body is
 		// decoded. The size the client declared is kept here, before anything
 		// rewrites it, so the checks that still need it can read it.
@@ -193,7 +197,15 @@ func abortDecompressionWithStatus(c *gin.Context, systemOne bool, status int, me
 		c.Abort()
 		return
 	}
-	c.AbortWithStatus(status)
+	switch relayconstant.PlaygroundAPIPath(c.Request.URL.Path) {
+	case "/v1beta/decisions":
+		common.WriteGeminiError(c, status, message)
+		c.Abort()
+	case "/v1/decisions":
+		abortWithOpenAiMessage(c, status, message)
+	default:
+		c.AbortWithStatus(status)
+	}
 }
 
 func firstCoding(codings []string) string {

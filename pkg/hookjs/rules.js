@@ -62,7 +62,7 @@ globalThis.__newapiUtil = (name, first = "", second = "") =>
     return select(input)
   }
 
-  const tools = Object.freeze(Object.fromEntries(["search","fetch","safeguard"].map(name =>
+  const tools = Object.freeze(Object.fromEntries(["search","fetch","safeguard","decide"].map(name =>
     [name, async args => {
       const text = __newapiUtil("tool", name, JSON.stringify(args))
       if (text === undefined) throw new Error("Tool unavailable")

@@ -48,7 +48,15 @@ export async function fetchModelCatalog(): Promise<ModelCatalog> {
     const items = response.data?.items ?? []
     for (const item of items) {
       names.push(item.model_name)
-      if (modelEndpoints(item).includes(SYSTEM_ONE_ENDPOINT)) {
+      if (
+        modelEndpoints(item).some((endpoint) =>
+          [
+            SYSTEM_ONE_ENDPOINT,
+            'openai_decisions',
+            'gemini_decisions',
+          ].includes(endpoint)
+        )
+      ) {
         systemOneNames.push(item.model_name)
       }
     }

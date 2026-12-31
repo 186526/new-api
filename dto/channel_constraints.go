@@ -36,6 +36,7 @@ type ChannelPin struct {
 type ChannelFilterKind string
 
 const (
+	FilterDecision           ChannelFilterKind = "decision"
 	FilterRequestPath        ChannelFilterKind = "request_path"
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
@@ -47,6 +48,10 @@ const (
 )
 
 type ChannelFilter struct {
+	AllowLegacyDecision    bool
+	DecisionProvider       string
+	DecisionRegion         string
+	DecisionNoStore        bool
 	Kind                   ChannelFilterKind
 	RequestPath            string
 	TaskPluginKey          string

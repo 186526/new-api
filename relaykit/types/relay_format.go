@@ -15,6 +15,8 @@ const (
 	RelayFormatOpenAIRealtime                        = "openai_realtime"
 	RelayFormatRerank                                = "rerank"
 	RelayFormatEmbedding                             = "embedding"
+	RelayFormatOpenAIDecisions                       = "openai_decisions"
+	RelayFormatGeminiDecisions                       = "gemini_decisions"
 	RelayFormatSystemOne                             = "systemone"
 	RelayFormatMoonshotService                       = "moonshot_service"
 

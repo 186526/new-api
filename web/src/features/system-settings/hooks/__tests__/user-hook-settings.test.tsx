@@ -165,6 +165,21 @@ it('saves the selected groups as one option', async () => {
   ])
 })
 
+it('grants decision calls separately and defaults to off', async () => {
+  const user = userEvent.setup()
+  renderCard({ ...USER_HOOK_SETTINGS_DEFAULTS, 'user_hook.enabled': true })
+  const toggle = await screen.findByRole('switch', {
+    name: 'Allow decision calls',
+  })
+  expect(toggle).not.toBeChecked()
+  await user.click(toggle)
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(apiPut).toHaveBeenCalledWith('/api/option/batch', {
+      options: [{ key: 'user_hook.allow_decide', value: true }],
+    })
+  )
+})
 it('keeps permissions when the policy is switched off', async () => {
   const user = userEvent.setup()
   renderCard({

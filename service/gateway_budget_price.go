@@ -42,7 +42,14 @@ func gatewayMaximum(info *relaycommon.RelayInfo, raw []byte) (int, error) {
 	if _, ok := info.Request.(*dto.SystemOneRequest); ok {
 		// Decision models have no max_tokens field. The longest supported
 		// context is the danger-zone ceiling in relay/systemone_validate.go.
-		input, output = max(input, 262000), 262000
+		ceiling := info.DecisionContextLimit
+		if ceiling < 0 {
+			return 0, errBudgetPrice
+		}
+		if ceiling == 0 {
+			ceiling = 262000
+		}
+		input, output = max(input, ceiling), ceiling
 	}
 	model, err := gatewayModelQuota(info, doc, input, output)
 	if err != nil {

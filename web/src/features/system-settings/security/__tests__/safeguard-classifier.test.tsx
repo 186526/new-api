@@ -106,9 +106,7 @@ describe('safeguard classifier settings', () => {
       'safeguard_setting.llm_group': 'vip',
     })
 
-    const systemOneSelect = await screen.findByLabelText(
-      'System One judge model'
-    )
+    const systemOneSelect = await screen.findByLabelText('Decision model')
     expect(systemOneSelect).toHaveValue('decision-model')
     expect(screen.getByLabelText('LLM judge model')).toHaveValue('chat-model')
     expect(screen.queryByLabelText('Custom policy prompt')).toBeNull()
@@ -116,7 +114,7 @@ describe('safeguard classifier settings', () => {
     await user.click(screen.getByRole('radio', { name: 'LLM' }))
 
     expect(screen.getByLabelText('Custom policy prompt')).toBeVisible()
-    expect(screen.getByLabelText('System One judge model')).toHaveValue(
+    expect(screen.getByLabelText('Decision model')).toHaveValue(
       'decision-model'
     )
   })
@@ -133,7 +131,7 @@ describe('safeguard classifier settings', () => {
       'safeguard_setting.sysone_group': 'default',
     })
 
-    const model = await screen.findByLabelText('System One judge model')
+    const model = await screen.findByLabelText('Decision model')
     expect(model).toHaveValue('jev-latest')
     expect(
       within(model.closest('div') ?? document.body).queryByRole('option')
@@ -485,16 +483,12 @@ describe('safeguard classifier settings', () => {
       })
 
       expect(
-        await screen.findByText(
-          '使用 System One 或 LLM 判定工具调用，并以 newapi_safeguard_classifier 返回结果。不会改写 Anthropic 的 safeguards。'
-        )
+        await screen.findByText('使用决策模型或大语言模型判定工具调用。')
       ).toBeVisible()
       expect(screen.getByText('启用安全分类器')).toBeVisible()
       expect(screen.getByRole('button', { name: '运行自检' })).toBeVisible()
       expect(
-        screen.queryByText(
-          'Judges tool calls with System One or an LLM and reports the verdict as newapi_safeguard_classifier. Anthropic safeguards are never rewritten.'
-        )
+        screen.queryByText('Judges tool calls with a decision model or an LLM.')
       ).toBeNull()
     } finally {
       await act(async () => {

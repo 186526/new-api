@@ -125,10 +125,47 @@ func TestHookModelPermissionIncludesReplacementAndHints(t *testing.T) {
 }
 
 func TestHookToolPermissionsAreIndependent(t *testing.T) {
-	for _, name := range []string{"fetch", "search", "safeguard"} {
+	for _, name := range []string{"fetch", "search", "safeguard", "decide"} {
 		require.False(t, hookToolAllowed(true, user_hook.Setting{}, name))
 		require.True(t, hookToolAllowed(false, user_hook.Setting{}, name))
 		require.Equal(t, name == "fetch", hookToolAllowed(true, user_hook.Setting{AllowFetch: true}, name))
 	}
+	require.True(t, hookToolAllowed(true, user_hook.Setting{AllowDecide: true}, "decide"))
 	require.False(t, hookToolAllowed(false, user_hook.Setting{}, "other"))
+}
+
+func TestDecisionHookMultipartReadsCurrentDocument(t *testing.T) {
+	var buffer bytes.Buffer
+	writer := multipart.NewWriter(&buffer)
+	document := `{"model":"jev-latest","state":"photo","assets":{"photo":{"type":"image","part":"img"}},"questions":{"q":{"type":"noul","instructions":"visible?"}}}`
+	require.NoError(t, writer.WriteField("request", document))
+	file, err := writer.CreateFormFile("img", "photo.png")
+	require.NoError(t, err)
+	png := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), make([]byte, 1<<20)...)
+	_, err = file.Write(png)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	ctx := hookTestContext(t, buffer.String())
+	defer common.CleanupBodyStorage(ctx)
+	ctx.Request.URL.Path = "/v1/systemone"
+	ctx.Request.Header.Set("Content-Type", writer.FormDataContentType())
+	_, problems, err := common.ReadSystemOneMultipart(ctx)
+	require.NoError(t, err)
+	require.Empty(t, problems)
+	prepareHookTransport(ctx)
+	transport := transportOf(ctx)
+	require.NotNil(t, transport)
+	view, err := ir.HookView(hookRoute(ctx), transport.document)
+	require.NoError(t, err)
+	require.Equal(t, int64(len(png)), gjson.GetBytes(view, "assets.photo.byte_size").Int())
+	require.NotContains(t, string(view), "data_base64")
+	changed := bytes.Replace(view, []byte("visible?"), []byte("changed?"), 1)
+	transport.document, err = ir.ApplyHookView(hookRoute(ctx), transport.document, changed)
+	require.NoError(t, err)
+	require.NoError(t, transport.commit(ctx))
+	require.Equal(t, "application/json", ctx.ContentType())
+	updated, err := io.ReadAll(ctx.Request.Body)
+	require.NoError(t, err)
+	require.Equal(t, "changed?", gjson.GetBytes(updated, "questions.q.instructions").Str)
+	require.True(t, len(gjson.GetBytes(updated, "assets.photo.data_base64").Str) > 1<<20)
 }

@@ -39,12 +39,28 @@ describe('legacy frontend route migration', () => {
       '/console/midjourney': '/usage-logs/drawing',
       '/console/task': '/usage-logs/task',
       '/console/chat/42': '/chat/42',
+      '/docs/hook': '/docs#hooks',
       '/docs/hooks': '/docs#hooks',
+      '/docs/decisions': '/docs#decisions',
+      '/docs/decisions/#decisions-api': '/docs#decisions-api',
+      '/docs/decisions#hooks': '/docs#decisions',
     }
 
     for (const [source, target] of Object.entries(routes)) {
       expect(resolveLegacyRoute(source)).toBe(target)
     }
+  })
+
+  test('keeps Hook chapter links on both aliases and leaves canonical URLs alone', () => {
+    expect(resolveLegacyRoute('/docs/hook#hooks-media')).toBe(
+      '/docs#hooks-media'
+    )
+    expect(resolveLegacyRoute('/docs/hooks/#hooks-imageCompression')).toBe(
+      '/docs#hooks-imageCompression'
+    )
+    expect(resolveLegacyRoute('/docs/hooks#replay')).toBe('/docs#hooks')
+    expect(resolveLegacyRoute('/docs#hooks')).toBeNull()
+    expect(resolveLegacyRoute('/docs#hooks-media')).toBeNull()
   })
 
   test('preserves search and hash while applying route-specific behavior', () => {

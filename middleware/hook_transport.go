@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +14,6 @@ import (
 	"github.com/186526/new-api/constant"
 	"github.com/186526/new-api/pkg/jsplugin"
 	"github.com/186526/new-api/relaykit/ir"
-	"github.com/186526/new-api/relaykit/systemone"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -82,12 +80,19 @@ func prepareHookTransport(c *gin.Context) {
 		model := c.Request.URL.Query().Get("model")
 		document, _ := json.Marshal(map[string]string{"model": model})
 		transport = &hookTransport{document: document}
+	case common.IsMultipartFormContentType(c.GetHeader("Content-Type")) && hookRoute(c).Family == ir.Decision:
+		// DecisionEntry has validated and joined the image parts already.
+		request, problems, err := common.ReadSystemOneMultipart(c)
+		if err != nil || len(problems) > 0 {
+			return
+		}
+		transport = &hookTransport{document: request.Body, decision: true}
 	case common.IsMultipartFormContentType(c.GetHeader("Content-Type")):
 		_, params, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 		if err != nil || params["boundary"] == "" {
 			return
 		}
-		transport = &hookTransport{boundary: params["boundary"], decision: ir.RouteForPath(c.Request.URL.Path).Family == ir.Decision}
+		transport = &hookTransport{boundary: params["boundary"]}
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return
@@ -123,10 +128,7 @@ func (transport *hookTransport) read(source io.Reader) error {
 			return err
 		}
 		name := part.FormName()
-		if transport.decision && name != systemone.MultipartRequestPartName {
-			continue
-		}
-		if !transport.decision && (part.FileName() != "" || !hookTextField(name)) {
+		if part.FileName() != "" || !hookTextField(name) {
 			continue
 		}
 		raw, err := io.ReadAll(io.LimitReader(part, remaining+1))
@@ -136,10 +138,6 @@ func (transport *hookTransport) read(source io.Reader) error {
 		remaining -= int64(len(raw))
 		if remaining < 0 {
 			return common.ErrRequestBodyTooLarge
-		}
-		if transport.decision {
-			transport.document = raw
-			return nil
 		}
 		if (name == "n" || name == "speed") && gjson.ParseBytes(raw).Type == gjson.Number && json.Valid(raw) {
 			fields[name] = json.RawMessage(raw)
@@ -162,6 +160,16 @@ func hookTextField(name string) bool {
 
 func (transport *hookTransport) commit(c *gin.Context) error {
 	original := transport.document
+	if transport.decision {
+		// The multipart cache still describes the incoming wire request. Read
+		// the edited document as JSON until the target re-encodes its own parts.
+		next, err := common.CreateBodyStorage(original)
+		if err != nil {
+			return err
+		}
+		c.Request.Header.Set("Content-Type", "application/json")
+		return installHookBody(c, next)
+	}
 	if IsResponsesWSFrame(c) {
 		var err error
 		if transport.envelope != nil {
@@ -227,9 +235,7 @@ func (transport *hookTransport) write(source io.Reader, output io.Writer) error 
 		}
 		name := part.FormName()
 		var content io.Reader = part
-		if transport.decision && name == systemone.MultipartRequestPartName {
-			content = bytes.NewReader(transport.document)
-		} else if !transport.decision && part.FileName() == "" && hookTextField(name) {
+		if part.FileName() == "" && hookTextField(name) {
 			value, ok := fields[name]
 			if !ok {
 				continue
@@ -245,14 +251,12 @@ func (transport *hookTransport) write(source io.Reader, output io.Writer) error 
 			return err
 		}
 	}
-	if !transport.decision {
-		for name, value := range fields {
-			if !hookTextField(name) {
-				continue
-			}
-			if err := writer.WriteField(name, value.String()); err != nil {
-				return err
-			}
+	for name, value := range fields {
+		if !hookTextField(name) {
+			continue
+		}
+		if err := writer.WriteField(name, value.String()); err != nil {
+			return err
 		}
 	}
 	return writer.Close()

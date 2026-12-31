@@ -70,9 +70,7 @@ export function GatewayPolicyEditor() {
                 {t('Example configuration')}
               </summary>
               <p className='text-muted-foreground my-2'>
-                {t(
-                  'Use a jev model for intent and at least one non-cheap member per route.'
-                )}
+                {t('Use a decision model or alias for intent.')}
               </p>
               <div className='bg-muted relative rounded-md'>
                 <CopyButton

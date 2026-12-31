@@ -31,6 +31,36 @@ export {
   type SampleContext,
 } from './tool-code-samples'
 
+function decisionSample(lang: Lang, ctx: SampleContext): string {
+  const url = JSON.stringify(ctx.baseUrl + ctx.endpointPath)
+  const instructions = 'Is the customer asking for help?'
+  const questions =
+    ctx.endpointType === 'openai_decisions'
+      ? [{ type: 'predicate', name: 'help', instructions }]
+      : { help: { type: 'noul', instructions } }
+  const body = JSON.stringify(
+    { model: ctx.modelName, input: 'I cannot sign in.', questions },
+    null,
+    2
+  )
+  if (lang === 'curl') {
+    return `curl ${url} -H "Authorization: Bearer $${ctx.apiKeyEnv}" -H "Content-Type: application/json" -d '${body.replaceAll("'", "'\\''")}'`
+  }
+  if (lang === 'python') {
+    return `import os, requests
+
+response = requests.post(${url}, headers={"Authorization": "Bearer " + os.environ["${ctx.apiKeyEnv}"]}, json=${body}, timeout=30)
+print(response.json())`
+  }
+  return `const response = await fetch(${url}, {
+  method: 'POST',
+  headers: { Authorization: 'Bearer ' + process.env.${ctx.apiKeyEnv}, 'Content-Type': 'application/json' },
+  body: JSON.stringify(${body}),
+  signal: AbortSignal.timeout(30000),
+})
+console.log(await response.json())`
+}
+
 function buildChatSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const isResponses = ctx.endpointType === 'openai-response'
@@ -383,6 +413,12 @@ export function buildSample(
     return buildEmbeddingSample(lang, ctx)
   }
   if (endpointType === 'image-generation') return buildImageSample(lang, ctx)
+  if (
+    endpointType === 'openai_decisions' ||
+    endpointType === 'gemini_decisions'
+  ) {
+    return decisionSample(lang, ctx)
+  }
   if (endpointType === 'systemone') return buildSystemOneSample(lang, ctx)
   if (endpointType === 'moonshot-service-search') {
     return buildMoonshotSearchSample(lang, ctx)

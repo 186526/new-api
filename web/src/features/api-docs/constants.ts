@@ -455,9 +455,13 @@ export function protocolIdFromHash(hash: string): ApiProtocolId | null {
 }
 
 /** The standalone guides below the protocol sections, in page order. */
-export type ApiGuideAnchor = 'replay' | 'hooks'
+export type ApiGuideAnchor = 'replay' | 'hooks' | 'decisions'
 
-export const API_GUIDE_ANCHORS: ApiGuideAnchor[] = ['replay', 'hooks']
+export const API_GUIDE_ANCHORS: ApiGuideAnchor[] = [
+  'replay',
+  'hooks',
+  'decisions',
+]
 
 /** Whether a page anchor names one of the standalone guides. */
 export function isGuideAnchor(anchor: string): anchor is ApiGuideAnchor {

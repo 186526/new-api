@@ -154,6 +154,7 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 | Interface | Common endpoints |
 | --- | --- |
 | OpenAI Chat / Responses | `POST /v1/chat/completions`, `POST /v1/responses` |
+| [Decisions](./docs/decisions.md) | `POST /v1/decisions`, `POST /v1/systemone`, `POST /v1beta/decisions` |
 | Anthropic Messages | `POST /v1/messages` |
 | Gemini | `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent` |
 | Realtime / Responses WebSocket | `GET /v1/realtime`, `GET /v1/responses` (WebSocket upgrade) |

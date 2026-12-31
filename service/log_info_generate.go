@@ -116,6 +116,11 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
 	appendGatewayDiagnostics(ctx, relayInfo, other, false)
+	if ctx != nil {
+		if audit, ok := ctx.Get("decision_audit"); ok {
+			other.SetAdmin("decision", audit)
+		}
+	}
 	if relayInfo != nil {
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)

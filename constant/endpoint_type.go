@@ -15,6 +15,8 @@ const (
 	EndpointTypeDeepSeekToolsFetch    = types.EndpointTypeDeepSeekToolsFetch
 	EndpointTypeMoonshotServiceSearch = types.EndpointTypeMoonshotServiceSearch
 	EndpointTypeMoonshotServiceFetch  = types.EndpointTypeMoonshotServiceFetch
+	EndpointTypeOpenAIDecisions       = types.EndpointTypeOpenAIDecisions
+	EndpointTypeGeminiDecisions       = types.EndpointTypeGeminiDecisions
 	EndpointTypeSystemOne             = types.EndpointTypeSystemOne
 	EndpointTypeAnthropic             = types.EndpointTypeAnthropic
 	EndpointTypeGemini                = types.EndpointTypeGemini

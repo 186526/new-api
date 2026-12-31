@@ -26,6 +26,7 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import type { DecisionProtocol } from '@/lib/decision-protocols'
 
 import { buildCurlCommand } from '../lib/curl-builder'
 import {
@@ -38,14 +39,11 @@ import {
   SYSTEM_ONE_PRESETS,
   documentParts,
   documentToVisual,
-  parseAnswered,
   parseDocumentJson,
   problemText,
   problemsByName,
-  resolveQuestionImageParts,
   stateFromText,
   stateToText,
-  submittedImagePart,
   systemOneProblems,
   visualModelProblems,
   visualToDocument,
@@ -53,16 +51,22 @@ import {
   type SystemOneProblem,
   type SystemOneVisualModel,
 } from '../lib/systemone-schema'
+import {
+  ProtocolPicker,
+  DecisionCost,
+  ConversionPreview,
+  PreviewResult,
+} from './decision-controls'
+import { NativeDecision } from './native-decision'
 import { PlaygroundGroupSelect } from './shared/playground-group-select'
 import { ResponseViewer } from './shared/response-viewer'
 import { WorkbenchLayout } from './shared/workbench-layout'
 import { DecisionResult } from './systemone/decision-result'
 import { DocumentEditor, type DocumentMode } from './systemone/document-editor'
 import {
-  NO_PARTS,
   filesByPart,
   formatDocument,
-  usePartUrls,
+  useSubmittedAnswers,
   type SystemOneRun,
   type SystemOneSubmission,
 } from './use-part-urls'
@@ -78,6 +82,8 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
   const id = useId()
   const pending = useRef<AbortController | null>(null)
 
+  const [protocol, setProtocol] = useState<DecisionProtocol>('systemone')
+  const [preview, setPreview] = useState<unknown>()
   const [group, setGroup] = useState(props.group ?? '')
   const [visual, setVisual] = useState<SystemOneVisualModel>(
     SYSTEM_ONE_PRESETS[0].model
@@ -129,41 +135,7 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
     [mode, jsonText]
   )
   const sentDocument = jsonDraft?.ok ? jsonDraft.value : visualDocument
-  // The answer is read against the request that was sent, not against the
-  // draft as it stands now: editing a question or replacing an image after a
-  // run must not relabel the answer that is on screen.
-  const answered = useMemo(
-    () =>
-      result?.ok
-        ? parseAnswered(result.body, result.submission.document)
-        : null,
-    [result]
-  )
-  // A run that failed shows no answer, so its files get no URL at all.
-  const partUrls = usePartUrls(result?.ok ? result.submission.parts : NO_PARTS)
-  const questionParts = useMemo(
-    () =>
-      result?.ok
-        ? resolveQuestionImageParts(result.submission.document)
-        : new Map<string, string>(),
-    [result]
-  )
-  const imagesByQuestion = useMemo(
-    () =>
-      new Map(
-        [...questionParts].flatMap(([name, part]) => {
-          const url = partUrls.get(part)
-          return url ? [[name, url] as const] : []
-        })
-      ),
-    [questionParts, partUrls]
-  )
-  // The one image a request carried keeps the single `image` prop the card
-  // draws a box on; a question that named its own image gets that one.
-  const onlyPart = result?.ok
-    ? submittedImagePart(result.submission.document)
-    : undefined
-  const image = onlyPart ? partUrls.get(onlyPart) : undefined
+  const { answered, image, imagesByQuestion } = useSubmittedAnswers(result)
 
   const documentProblems = useMemo(() => {
     if (jsonDraft && !jsonDraft.ok) return []
@@ -293,8 +265,7 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
     if (assets.length > 0) setImages(true)
   }
 
-  async function handleRun(event: React.FormEvent) {
-    event.preventDefault()
+  async function handleRun(previewTarget?: DecisionProtocol) {
     if (isRunning) return
 
     let document = visualDocument
@@ -329,11 +300,13 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
       parts: documentParts(document, visual.assets),
     }
     setIsRunning(true)
+    setPreview(undefined)
     setErrorMessage('')
     try {
       const response = await runSystemOneRequest(
         {
           document: submission.document,
+          previewTarget,
           parts: submission.parts,
           group,
           longContext,
@@ -342,6 +315,10 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
         controller.signal
       )
       if (controller.signal.aborted) return
+      if (previewTarget) {
+        setPreview(response.body)
+        return
+      }
       setResult({ ...response, submission })
       const parsed = parseProblems(response.body)
       setProblems(parsed.problems)
@@ -357,14 +334,37 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
     }
   }
 
+  if (protocol !== 'systemone') {
+    return (
+      <NativeDecision
+        key={protocol}
+        protocol={protocol}
+        onProtocolChange={setProtocol}
+        group={group}
+        onGroupChange={setGroup}
+        model={selectedModel}
+        models={modelNames}
+        loading={modelsLoading}
+        setModel={(model) => setVisual((current) => ({ ...current, model }))}
+      />
+    )
+  }
   return (
     <WorkbenchLayout
       toolbar={
         <form
           aria-label={t('System One')}
-          onSubmit={(event) => void handleRun(event)}
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleRun()
+          }}
           className='flex flex-wrap items-end gap-3'
         >
+          <ProtocolPicker
+            value={protocol}
+            onChange={setProtocol}
+            disabled={isRunning}
+          />
           <PlaygroundGroupSelect
             value={group}
             onChange={setGroup}
@@ -454,6 +454,11 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
             ))}
           </Field>
 
+          <ConversionPreview
+            disabled={isRunning || !selectedModel}
+            defaultTarget='openai_decisions'
+            onPreview={(target) => void handleRun(target)}
+          />
           <DocumentEditor
             mode={mode}
             jsonText={jsonText}
@@ -543,6 +548,8 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
               <AlertDescription>{errorMessage}</AlertDescription>
             </Alert>
           )}
+          {preview !== undefined && <PreviewResult body={preview} />}
+          <DecisionCost quota={result?.quota} />
           <ResponseViewer
             pending={isRunning}
             response={

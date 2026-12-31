@@ -6,9 +6,10 @@ const LIMIT_ROWS: [string, string][] = [
   ['Request or answer handed to a script', '1 MiB'],
   ['Buffered answer a response script may rewrite', '1 MiB'],
   ['Run time (administrator)', '200 ms'],
-  ['Run time (user)', '100 ms per call, 200 ms per request'],
+  ['Run time (user)', '100 ms'],
   ['Memory (administrator instance)', '64 MiB'],
   ['Memory (user instance)', '16 MiB'],
+  ['max_actions', '32'],
   ['Redaction matches per request', '2048'],
 ]
 

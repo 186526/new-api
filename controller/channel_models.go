@@ -46,18 +46,29 @@ type OpenAIModelsResponse struct {
 }
 
 type fetchModelsRequest struct {
-	ChannelID      int     `json:"channel_id"`
-	BaseURL        *string `json:"base_url"`
-	Type           int     `json:"type"`
-	Key            string  `json:"key"`
-	AdvancedCustom *string `json:"advanced_custom"`
-	HeaderOverride *string `json:"header_override"`
-	Proxy          *string `json:"proxy"`
+	ChannelID      int                   `json:"channel_id"`
+	BaseURL        *string               `json:"base_url"`
+	Type           int                   `json:"type"`
+	Key            string                `json:"key"`
+	Decision       *dto.DecisionSettings `json:"decision"`
+	AdvancedCustom *string               `json:"advanced_custom"`
+	HeaderOverride *string               `json:"header_override"`
+	Proxy          *string               `json:"proxy"`
 }
 
 func buildFetchModelsHeaders(channel *model.Channel, key string) (http.Header, error) {
 	var headers http.Header
 	switch channel.Type {
+	case constant.ChannelTypeTypeSafe, constant.ChannelTypeSystemOneCompatible:
+		target, ok := common.ResolveDecisionTarget(channel.Type, "", channel.GetSetting().Decision)
+		if !ok {
+			return nil, fmt.Errorf("decision interface disabled")
+		}
+		headers = GetAuthHeader(key)
+		if target.Auth == "api-key" || target.Auth == "x-goog-api-key" {
+			headers = http.Header{}
+			headers.Set(target.Auth, key)
+		}
 	case constant.ChannelTypeAnthropic:
 		headers = GetClaudeAuthHeader(key)
 	default:
@@ -222,6 +233,13 @@ func FetchModels(c *gin.Context) {
 		}
 	}
 
+	if decisionChannelType(channel.Type) && req.Decision != nil {
+		channel.SetSetting(dto.ChannelSettings{Decision: req.Decision})
+		if err := validateChannel(channel, false); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	models, err := fetchChannelUpstreamModelIDs(channel)
 	if err != nil {
 		common.ApiErrorT(c, "Failed to fetch models: {{error}}", map[string]any{"error": err.Error()})

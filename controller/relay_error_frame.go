@@ -32,6 +32,10 @@ func writeRelayErrorFrame(c *gin.Context, ws *websocket.Conn, format types.Relay
 	if format != types.RelayFormatOpenAIRealtime {
 		c.Header("Content-Type", "application/json; charset=utf-8")
 	}
+	if common.ErrorShapeOf(c) == common.ErrorShapeGemini {
+		common.WriteGeminiError(c, apiError.StatusCode, apiError.ToOpenAIError(upstreamURLs...).Message)
+		return
+	}
 	switch format {
 	case types.RelayFormatOpenAIRealtime:
 		helper.WssError(c, ws, apiError.ToOpenAIError(upstreamURLs...))

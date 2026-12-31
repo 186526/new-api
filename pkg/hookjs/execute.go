@@ -10,6 +10,8 @@ import (
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/186526/new-api/relaykit/ir"
 )
 
 // hookjsInputLimit bounds the JSON a script is handed. The QuickJS instance
@@ -303,11 +305,23 @@ func (r *Runtime) Request(ctx context.Context, input RequestHookInput) (RequestH
 	if err := ctx.Err(); err != nil {
 		return RequestHookResult{}, err
 	}
+	var media *ir.DecisionMedia
+	if !r.chained && decisionRoute(ctx, input.Info) {
+		var err error
+		input.Body, media, err = ir.DecisionHookBody(input.Body)
+		if err != nil {
+			return RequestHookResult{}, err
+		}
+	}
 	result, err := r.dispatch(ctx, requestScriptCall(input))
 	if err != nil {
 		return RequestHookResult{}, err
 	}
-	return decodeRequestResult(result)
+	reply, err := decodeRequestResult(result)
+	if err == nil && media != nil && reply.Action == RequestActionRewrite && len(reply.Body) > 0 {
+		reply.Body, err = media.Restore(reply.Body)
+	}
+	return reply, err
 }
 
 // Response evaluates the installed script after a complete body or a stream's
@@ -353,11 +367,23 @@ func (r *Runtime) UpstreamRequest(ctx context.Context, input UpstreamRequestInpu
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var media *ir.DecisionMedia
+	if len(input.Body) > 0 && decisionRoute(ctx, input.Info) {
+		var err error
+		input.Body, media, err = ir.DecisionHookBody(input.Body)
+		if err != nil {
+			return UpstreamRequestResult{}, err
+		}
+	}
 	result, err := r.dispatch(ctx, upstreamRequestScriptCall(input))
 	if err != nil {
 		return UpstreamRequestResult{}, err
 	}
-	return decodeUpstreamRequestResult(result)
+	reply, err := decodeUpstreamRequestResult(result)
+	if err == nil && media != nil && reply.Action == RequestActionRewrite && len(reply.Body) > 0 {
+		reply.Body, err = media.Restore(reply.Body)
+	}
+	return reply, err
 }
 
 // UpstreamError asks the installed script how a failed upstream attempt should
@@ -467,4 +493,11 @@ func loadRuntimeBundle(ctx context.Context) (*runtimeBundle, error) {
 	}
 	defaultBundle = bundle
 	return defaultBundle, nil
+}
+
+func decisionRoute(ctx context.Context, info HookInfo) bool {
+	if call := executionOf(ctx); call != nil && call.route.Family == ir.Decision {
+		return true
+	}
+	return ir.RouteForPath(info.Path).Family == ir.Decision
 }

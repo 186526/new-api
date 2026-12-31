@@ -80,6 +80,10 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeReplicate
 	case constant.ChannelTypeCodex:
 		apiType = constant.APITypeCodex
+	case constant.ChannelTypeTypeSafe:
+		apiType = constant.APITypeTypeSafe
+	case constant.ChannelTypeSystemOneCompatible:
+		apiType = constant.APITypeSystemOneCompatible
 	case constant.ChannelTypeAntigravity:
 		apiType = constant.APITypeAntigravity
 	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
@@ -244,6 +248,8 @@ func presetEndpointSupport(preset *dto.AdvancedCustomConfig) EndpointSupport {
 // not.
 func LegacyEndpointSupportFor(channelType int) EndpointSupport {
 	switch channelType {
+	case constant.ChannelTypeTypeSafe, constant.ChannelTypeSystemOneCompatible:
+		return EndpointSupport{}
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure,
 		constant.ChannelTypeOpenAIMax, constant.ChannelTypeOhMyGPT,
 		constant.ChannelTypeAILS, constant.ChannelTypeAIProxy,

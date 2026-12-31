@@ -26,21 +26,31 @@ import {
   ResponseExamples,
   UpstreamExamples,
 } from './hook-contract-response'
-import { HookStage } from './hook-section'
+import { PolicyExamples } from './hook-policy'
+import { HookSection, HookStage } from './hook-section'
 
-const PONG = JSON.stringify(JSON.parse(buildHookChatCompletion('pong')))
+const PONG = buildHookChatCompletion('pong').replaceAll('\n', '\n    ')
 
 function RequestExamples() {
+  const { t } = useTranslation()
   return (
     <HookStage title='request'>
+      <p>{t('hooksGuide.stage.request.body')}</p>
       <HookCode
-        title='hook.ts'
-        code={`request.on({family:'conversation'}).addHook(it => { it.temperature = 0.2 })
-request.on().where((_, ctx) => ctx.request.context_chars > 200000)
-  .addHook(() => ({action: 'reject', status: 413}))
-request.on({protocol:'openai', family:'conversation'})
+        title='reject.ts'
+        code={`request.on()
+  .where((_, ctx) => ctx.request.context_chars > 200_000)
+  .addHook(() => ({ action: 'reject', status: 413 }))`}
+      />
+      <p>{t('hooksGuide.stage.request.respond')}</p>
+      <HookCode
+        title='respond.ts'
+        code={`request.on({ protocol: 'openai', family: 'conversation' })
   .where(it => it.messages?.[0]?.content === 'ping')
-  .addHook(() => ({action:'respond', body: ${PONG}}))`}
+  .addHook(() => ({
+    action: 'respond',
+    body: ${PONG},
+  }))`}
       />
     </HookStage>
   )
@@ -74,25 +84,16 @@ function RoutingExamples() {
 export function HookContractSection() {
   const { t } = useTranslation()
   return (
-    <section
-      id='contracts'
-      aria-labelledby='contracts-heading'
-      className='flex flex-col gap-6'
-    >
-      <h2
-        id='contracts-heading'
-        className='text-xl font-semibold tracking-tight'
-      >
-        {t('hooksGuide.contracts.title', {
-          defaultValue: 'What each stage answers',
-        })}
-      </h2>
+    <HookSection id='hooks-events' title={t('hooksGuide.learn.events')}>
       <RequestExamples />
       <RoutingExamples />
+      <HookStage title={t('hooksGuide.policy.title')}>
+        <PolicyExamples />
+      </HookStage>
       <ResponseExamples />
       <ObserveExamples />
       <RedactExamples />
       <UpstreamExamples />
-    </section>
+    </HookSection>
   )
 }

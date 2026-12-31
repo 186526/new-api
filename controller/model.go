@@ -292,6 +292,14 @@ func ListModels(c *gin.Context, modelType int) {
 		userModelNames = append(userModelNames, modelName)
 	}
 
+	decisionNames := middleware.DecisionNames(c, ownerGroups, models)
+	decisionModels := map[string]bool{}
+	for _, name := range decisionNames {
+		decisionModels[name] = true
+		if helper.HasPriceOrRatioEntry("decisions/"+name) || !lo.Contains(models, name) {
+			userModelNames = append(userModelNames, name)
+		}
+	}
 	userModelNames = lo.Uniq(append(userModelNames, middleware.VirtualModels(c, ownerGroups)...))
 	ownerByModel := map[string]string{}
 	if len(ownerGroups) > 0 {
@@ -300,7 +308,11 @@ func ListModels(c *gin.Context, modelType int) {
 	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
 	catalog := model.GetPricingSnapshot()
 	for _, modelName := range userModelNames {
-		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel, catalog.EndpointTypes(modelName)))
+		endpoints := catalog.EndpointTypes(modelName)
+		if decisionModels[modelName] {
+			endpoints = lo.Uniq(append(append([]constant.EndpointType{}, endpoints...), constant.EndpointTypeOpenAIDecisions, constant.EndpointTypeSystemOne, constant.EndpointTypeGeminiDecisions))
+		}
+		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel, endpoints))
 	}
 
 	switch modelType {

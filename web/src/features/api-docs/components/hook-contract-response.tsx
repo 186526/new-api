@@ -16,45 +16,59 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useTranslation } from 'react-i18next'
+
 import { HookCode } from './hook-code'
 import { HookStage } from './hook-section'
 
 export function ResponseExamples() {
+  const { t } = useTranslation()
   return (
     <HookStage title='response'>
+      <p>{t('hooksGuide.learn.response')}</p>
       <HookCode
-        title='hook.ts'
-        code={`response.on({family:'conversation'}).addHook((it,ctx) => {
-  if (it.body && ctx.state.annotate) it.body.source = 'gateway'
+        title='response.ts'
+        code={`response.on({ family: 'conversation' }).addHook(it => {
+  if (it.body) it.body.source = 'gateway'
 })`}
       />
+      <p>{t('hooksGuide.stage.response.cost')}</p>
     </HookStage>
   )
 }
 
 export function ObserveExamples() {
+  const { t } = useTranslation()
   return (
     <HookStage title='stream'>
+      <p>{t('hooksGuide.stage.observe.body')}</p>
       <HookCode
-        title='hook.ts'
-        code={`stream.frame.on().addHook((_,ctx) => {
+        title='stream.ts'
+        code={`stream.frame.on().addHook((_, ctx) => {
   ctx.state.frames = Number(ctx.state.frames ?? 0) + 1
 })
-stream.on().addHook(it => ({action:'annotate',note:it.finish_reason ?? ''}))`}
+stream.on().addHook((_, ctx) => ({
+  action: 'annotate',
+  note: String(ctx.state.frames ?? 0),
+}))`}
       />
     </HookStage>
   )
 }
 
 export function RedactExamples() {
+  const { t } = useTranslation()
   return (
     <HookStage title='redaction'>
+      <p>{t('hooksGuide.stage.redact.body')}</p>
       <HookCode
-        title='hook.ts'
-        code={`redaction.on().addHook(it => {
-  for (const item of it.items) {
+        title='redaction.ts'
+        code={`redaction.on().addHook(input => {
+  for (const item of input.items) {
     const start = item.text.indexOf('TCK-1024')
-    if (start >= 0) it.matches.push({id:item.id,start,end:start+8,label:'TICKET'})
+    if (start >= 0) {
+      input.matches.push({ id: item.id, start, end: start + 8, label: 'TICKET' })
+    }
   }
 })`}
       />
@@ -63,10 +77,12 @@ export function RedactExamples() {
 }
 
 export function UpstreamExamples() {
+  const { t } = useTranslation()
   return (
     <HookStage title='upstream'>
+      <p>{t('hooksGuide.stage.upstream.body')}</p>
       <HookCode
-        title='hook.ts'
+        title='upstream.ts'
         code={`upstream.request.on().addHook(it => { it.body.temperature = 0.2 })
 upstream.error.on({status_code:503}).addHook(() => ({action:'retry'}))`}
       />

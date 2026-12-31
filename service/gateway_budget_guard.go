@@ -55,7 +55,8 @@ func GuardGatewayBudgetHTTP(c *gin.Context, info *relaycommon.RelayInfo, req *ht
 		}
 	}
 	scope := guardedScope(c, info)
-	if scope.Limits == (gatewaybudget.Limits{}) {
+	decision := info != nil && info.DecisionWireTarget != ""
+	if !decision && scope.Limits == (gatewaybudget.Limits{}) {
 		return nil
 	}
 	if req == nil || req.GetBody == nil || req.Header.Get("Content-Encoding") != "" {
@@ -74,6 +75,15 @@ func GuardGatewayBudgetHTTP(c *gin.Context, info *relaycommon.RelayInfo, req *ht
 	raw, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
 	if err != nil || int64(len(raw)) > maxBytes {
 		return gatewayRefusal(c, errBudgetPrice)
+	}
+	if decision {
+		if req.URL.String() != info.DecisionWireTarget || sha256.Sum256(raw) != info.DecisionWireHash {
+			return gatewayRefusal(c, errBudgetPrice)
+		}
+		if scope.Limits == (gatewaybudget.Limits{}) {
+			return nil
+		}
+		raw = info.BillingRequestInput.Body
 	}
 	return guardGatewayPayload(c, info, raw, scope)
 }

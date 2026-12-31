@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/service/intent"
+	"github.com/186526/new-api/setting/decision_setting"
 	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -202,6 +204,11 @@ func chooseMember(members []gatewaypolicy.Member, decision intent.Result, peak b
 func judgeRoute(c *gin.Context, policy gatewaypolicy.Policy, request intent.Request) intent.Result {
 	if !tokenAllows(c, policy.IntentModel) || policy.IntentGroup != "" && !slices.Contains(currentGroups(c), policy.IntentGroup) {
 		request.Model = ""
+	}
+	snapshot, _ := json.Marshal(policy)
+	request.PolicyVersion = decision_setting.Version() + common.GenerateHMAC(string(snapshot))
+	request.Authorize = func(backend intent.Backend) bool {
+		return DecisionBackendAllowed(c, request.Model, backend.Model, backend.Provider, backend.ChannelID)
 	}
 	return intent.Evaluate(c.Request.Context(), request, func(ctx context.Context, raw []byte) ([]byte, error) {
 		if sendIntent == nil {

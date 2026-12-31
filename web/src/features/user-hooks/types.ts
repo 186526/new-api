@@ -31,6 +31,7 @@ export interface UserHookGuardrails {
   allow_search?: boolean
   allow_fetch?: boolean
   allow_safeguard?: boolean
+  allow_decide?: boolean
   allow_routing_hints: boolean
   runtime_bundled: boolean
 }

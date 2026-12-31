@@ -33,6 +33,7 @@ type Setting struct {
 	AllowRoutingHints bool     `json:"allow_routing_hints"`
 	AllowSearch       bool     `json:"allow_search"`
 	AllowFetch        bool     `json:"allow_fetch"`
+	AllowDecide       bool     `json:"allow_decide"`
 	AllowSafeguard    bool     `json:"allow_safeguard"`
 	AllowedGroups     []string `json:"allowed_groups"`
 }

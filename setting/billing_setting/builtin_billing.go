@@ -12,6 +12,15 @@ const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 +
 // Built-in token prices use actual USD per million tokens. Keep new model
 // defaults here instead of splitting them across the legacy ratio tables.
 var builtinBillingExpr = map[string]string{
+	// Cloudflare Clef-2 and Perplexity Decider bill only input, including images.
+	"decisions/@cf/cloudflare/clef-2":     `tier("standard", p * 0.24)`,
+	"decisions/clef-2":                    `tier("standard", p * 0.24)`,
+	"decisions/pplx-decider-latest":       `tier("standard", p * 0.02)`,
+	"decisions/pplx-decider-v1.3":         `tier("standard", p * 0.02)`,
+	"decisions/pplx-decider-flash-latest": `tier("standard", p * 0.01)`,
+	"decisions/pplx-decider-flash-v1.3":   `tier("standard", p * 0.01)`,
+	// https://developers.openai.com/api/docs/guides/decisions — output is free.
+	"decisions/gpt-6-luna": `len <= 272000 ? tier("standard", p * 0.1 + cr * 0.01 + cc * 0.125 + cc12h * 0.25) : tier("long_context", p * 0.2 + cr * 0.02 + cc * 0.25 + cc12h * 0.5)`,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
 	// The Images API reports image output in output_tokens, normalized to c.
 	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,

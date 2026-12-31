@@ -69,6 +69,15 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 }
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
+	switch relayFormat {
+	case types.RelayFormatOpenAIDecisions, types.RelayFormatGeminiDecisions, types.RelayFormatSystemOne:
+		// Internal callers with an already selected legacy channel own its billing and dispatch.
+		if relayFormat == types.RelayFormatSystemOne && common.GetContextKeyInt(c, constant.ContextKeyChannelId) > 0 && !c.GetBool("decision_entry") {
+			break
+		}
+		relayDecision(c, relayFormat)
+		return
+	}
 
 	requestId := c.GetString(common.RequestIdKey)
 	defer requestplugin.Report(c)

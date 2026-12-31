@@ -28,7 +28,7 @@ func (view *lazyView) read() (string, bool) {
 		if view.limit == 0 {
 			view.limit = hookjsInputLimit
 		}
-		if len(view.raw) > view.limit {
+		if len(view.raw) > view.limit && (view.response || view.route.Family != ir.Decision) {
 			return "", false
 		}
 		data, err := view.decode()

@@ -50,6 +50,18 @@ export interface ChannelTypeConfig {
  * Configuration for each channel type
  */
 const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
+  65: {
+    id: 65,
+    name: CHANNEL_TYPES[65],
+    icon: 'TypeSafe',
+    hints: { models: 'jev-latest' },
+  },
+  66: {
+    id: 66,
+    name: CHANNEL_TYPES[66],
+    icon: 'Api',
+    hints: { models: 'Models exposed by this channel' },
+  },
   [CHANNEL_TYPE_SGLANG]: {
     id: CHANNEL_TYPE_SGLANG,
     name: CHANNEL_TYPES[CHANNEL_TYPE_SGLANG],

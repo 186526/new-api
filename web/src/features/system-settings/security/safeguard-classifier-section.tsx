@@ -141,9 +141,7 @@ export function SafeguardClassifierSection(
   return (
     <SettingsSection title={t('Safeguard classifier')}>
       <p className='text-muted-foreground text-sm'>
-        {t(
-          'Judges tool calls with System One or an LLM and reports the verdict as newapi_safeguard_classifier. Anthropic safeguards are never rewritten.'
-        )}
+        {t('Judges tool calls with a decision model or an LLM.')}
       </p>
       <Form {...form}>
         <SettingsForm onSubmit={submit} noValidate>
@@ -180,7 +178,7 @@ export function SafeguardClassifierSection(
                         aria-labelledby='safeguard-backend-systemone-label'
                       />
                       <span id='safeguard-backend-systemone-label'>
-                        {t('System One')}
+                        {t('Decision API')}
                       </span>
                     </Label>
                     <Label
@@ -196,11 +194,6 @@ export function SafeguardClassifierSection(
                     </Label>
                   </RadioGroup>
                 </FormControl>
-                <FormDescription>
-                  {t(
-                    'Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.'
-                  )}
-                </FormDescription>
                 <FormMessage />
               </FormItem>
             )}
@@ -211,9 +204,7 @@ export function SafeguardClassifierSection(
               control={form.control}
               name='fallbackToLlm'
               label={t('Fall back to the LLM backend')}
-              description={t(
-                'Use the configured LLM when a System One judgement fails.'
-              )}
+              description={t('Use the LLM when a decision request fails.')}
             />
           </SettingsControlGroup>
 
@@ -373,9 +364,7 @@ export function SafeguardClassifierSection(
                     />
                   </FormControl>
                   <FormDescription>
-                    {t(
-                      'Applies to the LLM backend and its fallback. System One reads it only when it falls back.'
-                    )}
+                    {t('Applies to LLM judgments only.')}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>

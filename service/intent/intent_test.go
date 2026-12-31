@@ -98,3 +98,28 @@ func TestSessionDecisionExpiresAndDoesNotPruneANewTask(t *testing.T) {
 	require.True(t, Evaluate(t.Context(), request, judge).Simple)
 	require.Equal(t, 2, calls)
 }
+
+func TestIntentScopeAndAuthorization(t *testing.T) {
+	actual := Backend{Model: "jev-latest", Provider: "typesafe", ChannelID: 32}
+	allowed := true
+	request := Request{Session: common.GetUUID(), Model: "fast", PolicyVersion: "v1", Body: []byte(`{"messages":[{"role":"user","content":"ping"}]}`), Authorize: func(backend Backend) bool { return backend == actual && allowed }}
+	calls := 0
+	judge := func(ctx context.Context, _ []byte) ([]byte, error) {
+		calls++
+		RecordBackend(ctx, actual)
+		return []byte(`{"answers":{"route":"simple"}}`), nil
+	}
+	require.True(t, Evaluate(t.Context(), request, judge).Simple)
+	request.CountOnly = true
+	require.True(t, Evaluate(t.Context(), request, judge).Simple)
+	allowed = false
+	require.False(t, Evaluate(t.Context(), request, judge).Simple)
+	allowed = true
+	request.CountOnly = false
+	request.PolicyVersion = "v2"
+	require.False(t, Evaluate(t.Context(), request, judge).Simple)
+	request.PolicyVersion = "v1"
+	request.Model = "other"
+	require.False(t, Evaluate(t.Context(), request, judge).Simple)
+	require.Equal(t, 1, calls)
+}

@@ -183,3 +183,41 @@ func TestRuleUnifiedAnswerAndFrame(t *testing.T) {
 	require.Equal(t, "hello", gjson.GetBytes(raw, "text").String())
 	require.EqualValues(t, 2, gjson.GetBytes(raw, "index").Int())
 }
+
+func TestDecisionHookLargeImageAndPreview(t *testing.T) {
+	runtime := rulesForTest(t, `
+  request.on({family:"decision"}).addHook(async (it,ctx)=>{
+   if(!it.input[0].content[0].ref || it.input[0].content[0].image_url !== undefined) throw new Error("image visibility")
+   const preview=await ctx.tools.decide({model:"fast",input:"x",questions:[{type:"predicate",instructions:"ok?"}]})
+   if(preview.skipped_in_preview && preview.valid) it.input[0].content[1].text="checked"
+  })
+ `)
+	data := "data:image/jpeg;base64," + strings.Repeat("A", 2<<20)
+	raw := json.RawMessage(`{"model":"gpt","input":[{"role":"user","content":[{"type":"input_image","image_url":"` + data + `"},{"type":"input_text","text":"original"}]}],"questions":[{"type":"predicate","instructions":"ok?"}]}`)
+	answer, err := runtime.Request(WithTools(t.Context(), PreviewTool), RequestHookInput{Info: HookInfo{Path: "/v1/decisions"}, Body: raw})
+	require.NoError(t, err)
+	require.Equal(t, "checked", gjson.GetBytes(answer.Body, "input.0.content.1.text").String())
+	require.True(t, data == gjson.GetBytes(answer.Body, "input.0.content.0.image_url").String())
+}
+
+func TestLegacyDecisionMediaNeverReachesQuickJS(t *testing.T) {
+	runtime := rulesForTest(t, `
+ function requestHook(input){
+  const asset=input.body.assets.img
+  if(asset.data_base64 || !asset.ref) throw new Error("image visibility")
+  input.body.state="checked img"
+  return {action:"rewrite",body:input.body}
+ }
+ function upstreamRequestHook(input){return requestHook(input)}
+ `)
+	raw := json.RawMessage(`{"model":"jev-latest","state":"img","assets":{"img":{"type":"image","format":"png","data_base64":"YWJj"}},"questions":{"q":{"type":"noul","instructions":"ok?"}}}`)
+	info := HookInfo{Path: "/v1/systemone"}
+	request, err := runtime.Request(t.Context(), RequestHookInput{Info: info, Body: raw})
+	require.NoError(t, err)
+	outbound, err := runtime.UpstreamRequest(t.Context(), UpstreamRequestInput{Info: info, Body: raw})
+	require.NoError(t, err)
+	for _, body := range []json.RawMessage{request.Body, outbound.Body} {
+		require.Equal(t, "checked img", gjson.GetBytes(body, "state").Str)
+		require.Equal(t, "YWJj", gjson.GetBytes(body, "assets.img.data_base64").Str)
+	}
+}

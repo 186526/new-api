@@ -12,6 +12,7 @@ import (
 	"github.com/186526/new-api/pkg/hookjs"
 	relayconstant "github.com/186526/new-api/relay/constant"
 	"github.com/186526/new-api/relay/modelpath"
+	"github.com/186526/new-api/relaykit/ir"
 	"github.com/186526/new-api/setting/user_hook"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -125,6 +126,12 @@ func hookRewriteMessageOf(c *gin.Context) (string, bool) {
 // empty string. It applies the same rules the distributor applies to the
 // original model.
 func modelRewriteRejected(c *gin.Context, modelName string) string {
+	if hookRoute(c).Family == ir.Decision {
+		if !DecisionModelAllowed(c, modelName) {
+			return "the gateway's request hook selected an unauthorized decision model"
+		}
+		return ""
+	}
 	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
 		limits, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
 		allowed, _ := limits.(map[string]bool)

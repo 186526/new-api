@@ -376,6 +376,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /pg/dubias/analyze":             accessTokenSessionRule,
 	"POST /pg/dubias/estimate":            accessTokenSessionRule,
 	"POST /pg/dubias/run":                 accessTokenSessionRule,
+	"POST /pg/decisions":                  accessTokenSessionRule,
+	"POST /pg/decisions/preview":          accessTokenSessionRule,
+	"POST /pg/v1beta/decisions":           accessTokenSessionRule,
 	"POST /pg/systemone/v1/systemone":     accessTokenSessionRule,
 }
 

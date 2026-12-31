@@ -28,6 +28,11 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
+import {
+  lifecycleExamples,
+  lifecycleNames,
+} from '@/features/system-settings/hooks/lifecycle-examples'
+
 import { ApiDocs } from '..'
 import { renderQuickStart } from './quick-start-fixture'
 
@@ -364,6 +369,41 @@ it('shows the Hook guide below the protocols and scrolls to it from the director
   ).toBeInTheDocument()
 })
 
+it('opens shared examples and keeps each script and input in sync with the editor', async () => {
+  const scroll = vi
+    .spyOn(HTMLElement.prototype, 'scrollIntoView')
+    .mockImplementation(() => undefined)
+  const { router } = renderDocs({ hash: 'hooks-media' })
+  const main = await screen.findByRole('main')
+  const media = document.querySelector('#hooks-media')
+  await waitFor(() => expect(media).toHaveAttribute('open'))
+  expect(scroll.mock.contexts).toContain(media)
+  expect(media).toHaveTextContent("item.source === 'tool_result'")
+  expect(media).toHaveTextContent(
+    'YOU ARE NOT ALLOWED TO READ MULTIMEDIA IN THIS SESSION, USE TEXT MESSAGE ONLY'
+  )
+  for (const name of lifecycleNames) {
+    const example = document.querySelector(`#hooks-${name}`)
+    expect(
+      example?.querySelector(`pre[aria-label="${name}.ts"] code`)?.textContent
+    ).toBe(lifecycleExamples[name].script)
+    expect(
+      example?.querySelector(`pre[aria-label="${name}.json"] code`)?.textContent
+    ).toBe(JSON.stringify(lifecycleExamples[name].input, null, 2))
+  }
+  await act(() => router.navigate({ to: '/docs', hash: 'hooks-reasoning' }))
+  await waitFor(() =>
+    expect(document.querySelector('#hooks-reasoning')).toHaveAttribute('open')
+  )
+  expect(
+    within(main).getByRole('link', { name: 'types.user.d.ts' })
+  ).toHaveAttribute('href', '/hookjs/types.user.d.ts')
+  await act(() => router.navigate({ to: '/docs', hash: 'hooks-missing' }))
+  await waitFor(() =>
+    expect(scroll.mock.contexts).toContain(document.querySelector('#hooks'))
+  )
+})
+
 it('shows the Replay guide above the Hook guide and opens it from the directory', async () => {
   const scrollIntoView = vi
     .spyOn(HTMLElement.prototype, 'scrollIntoView')
@@ -434,7 +474,7 @@ it('hides the Hook guide while the reader filters to model protocols', async () 
   ).not.toBeInTheDocument()
 })
 
-it('links all seven topics and documents each MCP capability', async () => {
+it('links every topic and documents each MCP capability', async () => {
   renderDocs({ hash: 'mcp' })
   const main = await screen.findByRole('main')
   const nav = within(main).getByRole('navigation', { name: 'API Reference' })
@@ -446,6 +486,7 @@ it('links all seven topics and documents each MCP capability', async () => {
     '#mcp',
     '#replay',
     '#hooks',
+    '#decisions',
   ])
   for (const tool of ['web_search', 'web_fetch', 'safeguard_classifier']) {
     const details = within(main)
@@ -454,4 +495,35 @@ it('links all seven topics and documents each MCP capability', async () => {
     expect(details).toHaveTextContent('tools/call')
     expect(details).toHaveTextContent('tools-')
   }
+})
+
+it('opens a decision chapter and switches protocol examples without losing the endpoint', async () => {
+  const user = userEvent.setup()
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+  renderDocs({ hash: 'decisions-api' })
+  const guide = await screen.findByRole('article', { name: 'Decisions' })
+  await waitFor(() =>
+    expect(scroll.mock.contexts).toContain(
+      document.querySelector('#decisions-api')
+    )
+  )
+  for (const path of ['/v1/decisions', '/v1/systemone', '/v1beta/decisions']) {
+    const tabs = within(guide).getByRole('tablist', { name: `POST ${path}` })
+    for (const language of ['Python', 'TypeScript', 'cURL']) {
+      await user.click(within(tabs).getByRole('tab', { name: language }))
+      const section = within(guide).getByRole('region', {
+        name: `POST ${path}`,
+      })
+      const code = within(section).getByRole('region', { name: language })
+      expect(code).toHaveTextContent(`https://gateway.example.com${path}`)
+      expect(code).toHaveTextContent('NEW_API_KEY')
+    }
+    await user.click(within(tabs).getByRole('tab', { name: 'Response' }))
+  }
+  expect(
+    within(guide).getAllByRole('region', { name: 'response.json' })
+  ).toHaveLength(3)
+  expect(
+    within(guide).getByRole('region', { name: 'HookTS' })
+  ).toHaveTextContent('ctx.tools.decide')
 })

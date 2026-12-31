@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 
 import {
   visualToDocument,
+  resolveQuestionImageParts,
+  submittedImagePart,
+  parseAnswered,
   type SystemOneJsonObject,
   type SystemOneVisualModel,
 } from '../lib/systemone-schema'
@@ -43,6 +46,7 @@ export type SystemOneSubmission = {
 }
 
 export type SystemOneRun = {
+  quota?: number
   status: number
   ok: boolean
   body: unknown
@@ -51,6 +55,45 @@ export type SystemOneRun = {
   submission: SystemOneSubmission
 }
 
+export function useSubmittedAnswers(result: SystemOneRun | undefined) {
+  // The answer is read against the request that was sent, not against the
+  // draft as it stands now: editing a question or replacing an image after a
+  // run must not relabel the answer that is on screen.
+  const answered = useMemo(
+    () =>
+      result?.ok
+        ? parseAnswered(result.body, result.submission.document)
+        : null,
+    [result]
+  )
+  // A run that failed shows no answer, so its files get no URL at all.
+  const partUrls = usePartUrls(result?.ok ? result.submission.parts : NO_PARTS)
+  const questionParts = useMemo(
+    () =>
+      result?.ok
+        ? resolveQuestionImageParts(result.submission.document)
+        : new Map<string, string>(),
+    [result]
+  )
+  const imagesByQuestion = useMemo(
+    () =>
+      new Map(
+        [...questionParts].flatMap(([name, part]) => {
+          const url = partUrls.get(part)
+          return url ? [[name, url] as const] : []
+        })
+      ),
+    [questionParts, partUrls]
+  )
+  // The one image a request carried keeps the single `image` prop the card
+  // draws a box on; a question that named its own image gets that one.
+  const onlyPart = result?.ok
+    ? submittedImagePart(result.submission.document)
+    : undefined
+  const image = onlyPart ? partUrls.get(onlyPart) : undefined
+
+  return { answered, image, imagesByQuestion }
+}
 export const NO_PARTS: { part: string; file: File }[] = []
 
 const NO_URLS: Map<string, string> = new Map()

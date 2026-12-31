@@ -69,9 +69,12 @@ func TestVirtualMembershipPermissionsAndCapacity(t *testing.T) {
 
 func TestVirtualSessionCountAndWebSocket(t *testing.T) {
 	build := virtualFixture(t)
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 3, Type: constant.ChannelTypeTypeSafe, Status: common.ChannelStatusEnabled, Group: "team", Models: "jev-latest"}).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "team", ChannelId: 3, Model: "jev-latest", Enabled: true}).Error)
 	calls := 0
 	RegisterIntentTransport(func(ctx context.Context, c *gin.Context, policy gatewaypolicy.Policy, raw []byte) ([]byte, error) {
 		calls++
+		intent.RecordBackend(ctx, intent.Backend{Model: "jev-latest", Provider: "typesafe", ChannelID: 3})
 		require.Equal(t, "jev-latest", gjson.GetBytes(raw, "model").String())
 		require.Equal(t, "next", gjson.GetBytes(raw, "state").String())
 		return []byte(`{"answers":{"route":{"choice":"simple"},"tool0":{"choice":"remove"}}}`), nil
@@ -94,6 +97,13 @@ func TestVirtualSessionCountAndWebSocket(t *testing.T) {
 		require.Equal(t, "small", member)
 		require.Len(t, gjson.GetBytes(body, "messages").Array(), 2)
 	}
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", 3).Update("enabled", false).Error)
+	stale := build("/v1/messages/count_tokens", raw)
+	stale.Request.Header.Set("X-Session-Id", session)
+	memberAfterRevocation, lookupErr := ResolveVirtualHTTP(stale, "coding-auto")
+	require.NoError(t, lookupErr)
+	require.Equal(t, "large", memberAfterRevocation)
+	require.Equal(t, 1, calls)
 	frame := `{"model":"coding-auto","input":"altered"}`
 	c := build("/v1/responses", frame)
 	member, body, err := ResolveVirtualBody(c, "coding-auto", []byte(frame), "small")

@@ -188,6 +188,7 @@ describe('DocsCommandPalette', () => {
     ['shadow', 'Replay guide'],
     ['hook', 'Hook script guide'],
     ['TypeScript', 'Hook script guide'],
+    ['ctx.tools.decide', 'Decisions'],
   ])('finds the guide named by %s', async (query, label) => {
     renderDocsPage()
     await screen.findByRole('main')
@@ -202,6 +203,8 @@ describe('DocsCommandPalette', () => {
   it.each([
     ['user-hooks', 'Hook script guide'],
     ['typescript', 'Hook script guide'],
+    ['hook_script_key', 'Hook script guide'],
+    ['streamFrame', 'Hook script guide'],
   ])('finds the Hook script guide by %s', async (query, label) => {
     renderDocsPage()
     await screen.findByRole('main')
@@ -211,6 +214,22 @@ describe('DocsCommandPalette', () => {
     expect(optionsIn('Guides').map((option) => option.textContent)).toEqual([
       expect.stringContaining(label),
     ])
+  })
+
+  it('opens the Hook guide from a lifecycle search', async () => {
+    const { router } = renderDocsPage()
+    await screen.findByRole('main')
+
+    const { user } = await searchDocs('imageCompression')
+    const [guide] = optionsIn('Guides')
+    expect(guide).toHaveTextContent('Hook script guide')
+    await user.click(guide)
+    await waitFor(() =>
+      expect(router.state.location.hash).toBe('hooks-imageCompression')
+    )
+    expect(document.querySelector('#hooks-imageCompression')).toHaveAttribute(
+      'open'
+    )
   })
 
   it('opens the Replay guide in the URL hash and scrolls to it', async () => {

@@ -6,15 +6,16 @@ import (
 )
 
 type ChannelSettings struct {
-	NoChargeEmptyFailure      bool   `json:"no_charge_empty_failure,omitempty"`
-	TaskPluginKey             string `json:"task_plugin_key,omitempty"`
-	ForceFormat               bool   `json:"force_format,omitempty"`
-	ThinkingToContent         bool   `json:"thinking_to_content,omitempty"`
-	Proxy                     string `json:"proxy"`
-	PassThroughBodyEnabled    bool   `json:"pass_through_body_enabled,omitempty"`
-	ResponsesWebSocketEnabled bool   `json:"responses_websocket_enabled,omitempty"`
-	SystemPrompt              string `json:"system_prompt,omitempty"`
-	SystemPromptOverride      bool   `json:"system_prompt_override,omitempty"`
+	Decision                  *DecisionSettings `json:"decision,omitempty"`
+	NoChargeEmptyFailure      bool              `json:"no_charge_empty_failure,omitempty"`
+	TaskPluginKey             string            `json:"task_plugin_key,omitempty"`
+	ForceFormat               bool              `json:"force_format,omitempty"`
+	ThinkingToContent         bool              `json:"thinking_to_content,omitempty"`
+	Proxy                     string            `json:"proxy"`
+	PassThroughBodyEnabled    bool              `json:"pass_through_body_enabled,omitempty"`
+	ResponsesWebSocketEnabled bool              `json:"responses_websocket_enabled,omitempty"`
+	SystemPrompt              string            `json:"system_prompt,omitempty"`
+	SystemPromptOverride      bool              `json:"system_prompt_override,omitempty"`
 	// GeminiExplicitCache lets the gateway keep one Gemini cachedContents
 	// resource per conversation prefix on this channel. The global switch is
 	// gemini_cache_setting; both must be on.

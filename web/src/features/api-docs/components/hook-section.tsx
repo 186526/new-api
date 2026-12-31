@@ -9,7 +9,7 @@ export function HookSection(props: {
     <section
       id={props.id}
       aria-labelledby={`${props.id}-heading`}
-      className='flex flex-col gap-4'
+      className='flex min-w-0 scroll-mt-24 flex-col gap-4'
     >
       <h2
         id={`${props.id}-heading`}

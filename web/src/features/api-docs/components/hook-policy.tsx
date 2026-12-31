@@ -39,12 +39,6 @@ export function PolicyExamples() {
   }
 })`}
       />
-      <p className='text-muted-foreground'>
-        {t('hooksGuide.stage.policy.notes', {
-          defaultValue:
-            'skip is honoured only when the request declares tools and an administrator has turned the classifier on; force does nothing while the classifier is off. max_retries shortens the retry loop of this request in /v1, the Responses WebSocket and the task plugin call. timeout_ms is accepted by the contract but the relay does not change the upstream wait for it.',
-        })}
-      </p>
     </>
   )
 }

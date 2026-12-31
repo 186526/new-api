@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/186526/new-api/common"
 	"github.com/gin-gonic/gin"
 )
 
@@ -20,6 +21,8 @@ const (
 	SyntheticOpenAIResponses SyntheticProtocol = "openai_responses"
 	SyntheticClaude          SyntheticProtocol = "claude_messages"
 	SyntheticGemini          SyntheticProtocol = "gemini"
+	SyntheticOpenAIDecisions SyntheticProtocol = "openai_decisions"
+	SyntheticGeminiDecisions SyntheticProtocol = "gemini_decisions"
 	SyntheticSystemOne       SyntheticProtocol = "systemone"
 	SyntheticBodyLimit                         = 1 << 20
 	syntheticFallbackMessage                   = "the gateway's request hook refused this request"
@@ -68,6 +71,12 @@ func SyntheticErrorBody(protocol SyntheticProtocol, status int, message string) 
 		document = map[string]any{
 			"type":  "error",
 			"error": map[string]any{"type": claudeErrorType(status), "message": message},
+		}
+	case SyntheticSystemOne:
+		document = map[string]any{"detail": map[string]any{"error_type": "hook_rejection", "message": message}}
+	case SyntheticGeminiDecisions:
+		document = map[string]any{
+			"error": map[string]any{"code": status, "message": message, "status": common.GeminiStatus(status)},
 		}
 	case SyntheticGemini:
 		document = map[string]any{
@@ -151,8 +160,12 @@ func matchesProtocol(protocol SyntheticProtocol, document map[string]any) bool {
 	case SyntheticGemini:
 		_, ok := document["candidates"].([]any)
 		return ok
-	case SyntheticSystemOne:
-		return hasMember(document, "decision")
+	case SyntheticOpenAIDecisions:
+		answers, ok := document["answers"].([]any)
+		return ok && len(answers) > 0
+	case SyntheticSystemOne, SyntheticGeminiDecisions:
+		answers, ok := document["answers"].(map[string]any)
+		return ok && len(answers) > 0
 	default:
 		return false
 	}

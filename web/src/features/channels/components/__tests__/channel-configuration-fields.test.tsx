@@ -32,6 +32,33 @@ import { CHANNEL_TYPE_OLLAMA } from '../../constants'
 import { fixture } from './channel-configuration-fixture'
 import { ConfigurationHarness } from './channel-configuration-harness'
 
+test('shows provider and conversion grants in the decision channel section', async () => {
+  fixture.channel = {
+    ...fixture.channel,
+    type: 66,
+    setting: JSON.stringify({
+      decision: {
+        provider: 'dynamo',
+        loss: ['flatten_messages'],
+        models: { custom: { max_questions: 4 } },
+      },
+    }),
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={fixture.channel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const tab = screen.getByRole('tab', { name: /Other Settings/ })
+  expect(tab).toHaveAccessibleName(/Configured/)
+  await user.click(tab)
+  await user.click(screen.getByText('Decision models'))
+  expect(screen.getByDisplayValue('dynamo')).toBeVisible()
+  expect(
+    screen.getByRole('checkbox', { name: 'Flatten messages' })
+  ).toBeChecked()
+  expect(
+    screen.getByRole('checkbox', { name: 'Reorder images' })
+  ).not.toBeChecked()
+})
 test('restoring routing defaults clears the configured indicator for both the block and category', async () => {
   fixture.channel = { ...fixture.channel, auto_ban: 0 }
   const user = userEvent.setup()

@@ -46,6 +46,12 @@ func RouteForPath(path string) Route {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
+	switch path {
+	case "/v1/decisions", "/decisions":
+		return Route{Decision, "classify", types.RelayFormatOpenAIDecisions}
+	case "/v1beta/decisions":
+		return Route{Decision, "classify", types.RelayFormatGeminiDecisions}
+	}
 	for _, prefix := range []string{"/v1beta/openai/", "/v1/", "/v1beta/"} {
 		if strings.HasPrefix(path, prefix) {
 			path = path[len(prefix)-1:]

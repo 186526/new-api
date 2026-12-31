@@ -15,6 +15,7 @@ const (
 
 type ToolExecutor func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 type toolKey struct{}
+type decidingKey struct{}
 type clockKey struct{}
 type executionClock struct {
 	started   time.Time
@@ -47,10 +48,10 @@ func callContext(ctx context.Context, timeout time.Duration) (context.Context, c
 func invokeTool(ctx context.Context, name, arguments string) (string, bool) {
 	execute, ok := ctx.Value(toolKey{}).(ToolExecutor)
 	clock, timed := ctx.Value(clockKey{}).(*executionClock)
-	if !ok || !timed || clock.calls >= MaxToolCalls || len(arguments) > MaxToolBytes || !json.Valid([]byte(arguments)) {
+	if !ok || !timed || ctx.Value(decidingKey{}) == true || clock.calls >= MaxToolCalls || len(arguments) > MaxToolBytes || !json.Valid([]byte(arguments)) {
 		return "", false
 	}
-	if name != "search" && name != "fetch" && name != "safeguard" {
+	if name != "search" && name != "fetch" && name != "safeguard" && name != "decide" {
 		return "", false
 	}
 	if !clock.timer.Stop() {
@@ -69,6 +70,11 @@ func invokeTool(ctx context.Context, name, arguments string) (string, bool) {
 	clock.calls++
 	toolCtx, cancel := context.WithTimeout(ctx, MaxToolTime)
 	defer cancel()
+	if name == "decide" {
+		// A child may pass through other host code. No downstream runtime can
+		// acquire tools using the capability that belongs to its caller.
+		toolCtx = context.WithValue(toolCtx, decidingKey{}, true)
+	}
 	result, err := execute(toolCtx, name, json.RawMessage(arguments))
 	if len(result) > MaxToolBytes || !json.Valid(result) {
 		err = errors.New("invalid or oversized tool result")
@@ -80,8 +86,10 @@ func invokeTool(ctx context.Context, name, arguments string) (string, bool) {
 }
 
 // Drafts have no live request, credentials or billing authority.
-func PreviewTool(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+func PreviewTool(_ context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
 	switch name {
+	case "decide":
+		return previewDecision(arguments)
 	case "search":
 		return json.RawMessage(`{"results":[],"simulated":true}`), nil
 	case "fetch":

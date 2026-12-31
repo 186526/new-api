@@ -1,6 +1,9 @@
 package common
 
-import "github.com/186526/new-api/constant"
+import (
+	"github.com/186526/new-api/constant"
+	"strings"
+)
 
 // GetEndpointTypesByChannelType lists the endpoint types a channel offers for a
 // model, in the order the model square shows them. The four text protocols come
@@ -13,11 +16,11 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	if endpointTypes, ok := capabilityNameEndpointTypes(modelName); ok {
 		return endpointTypes
 	}
-	// A decision model is served only through the System One contract, and only
-	// the channels SystemOneHelper accepts serve that contract, so the model
-	// square must name that endpoint instead of the chat ones. On any other
-	// channel the model keeps the channel's own entries, because the handler
-	// rejects the entry outright.
+	if channelType == constant.ChannelTypeTypeSafe || channelType == constant.ChannelTypeSystemOneCompatible || DecisionOnly(modelName) && !IsSystemOneModel(modelName) && DecisionProvider(channelType, modelName) != "" {
+		return []constant.EndpointType{constant.EndpointTypeSystemOne, constant.EndpointTypeOpenAIDecisions, constant.EndpointTypeGeminiDecisions}
+	}
+
+	// Keep the historical catalog badge for Jev on legacy channels.
 	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
@@ -47,14 +50,13 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	if IsImageGenerationModel(modelName) && !refusesImageGeneration(channelType) {
 		endpointTypes = prependImageEndpoint(endpointTypes)
 	}
+	if strings.HasPrefix(modelName, "gpt-6-luna") && DecisionProvider(channelType, modelName) != "" {
+		endpointTypes = append(endpointTypes, constant.EndpointTypeOpenAIDecisions, constant.EndpointTypeSystemOne, constant.EndpointTypeGeminiDecisions)
+	}
 	return endpointTypes
 }
 
-// servesSystemOne reports whether the channel type accepts the System One
-// contract. SystemOneHelper refuses every other channel type with a 400 before
-// the request is converted, so a decision model on one of those channels must
-// not carry the badge. The list mirrors relay/systemone_handler.go:40-44; it is
-// an allow list because that handler lists the channels it accepts.
+// servesSystemOne identifies the channels with the legacy Jev contract.
 func servesSystemOne(channelType int) bool {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom:

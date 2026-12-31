@@ -80,7 +80,7 @@ export function Playground() {
       >
         <TabsTrigger value='chat'>{t('Chat')}</TabsTrigger>
         <TabsTrigger value='tools'>{t('Tools')}</TabsTrigger>
-        <TabsTrigger value='systemone'>System One</TabsTrigger>
+        <TabsTrigger value='systemone'>{t('Decisions')}</TabsTrigger>
         {admin && <TabsTrigger value='replay'>{t('Replay')}</TabsTrigger>}
       </TabsList>
       {admin && userId != null && (openedReplay || active === 'replay') && (

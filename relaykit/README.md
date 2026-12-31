@@ -16,6 +16,12 @@ RelayKit 是一个 Go 模块，在 OpenAI Chat Completions、OpenAI Responses、
 
 `relayconvert/wire.go` 复用下表四种对话协议的转换器。跨协议遇到不能表示的顶层扩展字段会报告 `unknown_field_omitted`，严格策略可以拒绝有损转换。没有注册对应业务语义的转换会返回错误。
 
+## 决策协议使用独立的转换器
+
+`decision.Parse(protocol, raw)` 将原始文档解析为 `decision.DecisionRequest`。协议使用 `decision.OpenAI`、`decision.SystemOne` 或 `decision.Gemini`。宿主为每个候选模型调用 `decision.Convert(request, capabilities)`，保留返回的 `Conversion`，将 `Body` 发给所选模型，再通过同一对象的 `Restore(response)` 还原名称、类型与顺序。宿主可以独立调用 `decision.ParseUsage` 结算无法回译的响应。
+
+`DecisionCapabilities.Loss` 为空时采用严格转换。可选授权和失败条件见[决策接口](../docs/decisions.md)。`ir.DecisionHookBody` 生成只含媒体引用的脚本文档。宿主保留返回的 `DecisionMedia`，只在 `Restore` 核对位置与引用后还原原始媒体。转换库不发起下载。
+
 ## 支持矩阵
 
 四种协议两两之间都能转换，请求、非流式响应和流式响应覆盖同一张表：

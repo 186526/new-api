@@ -59,6 +59,54 @@
     }
   ],
   "paths": {
+    "/api/channel/{id}/typesafe": {
+      "post": {
+        "summary": "转换或恢复纯 Jev 渠道",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  },
+                  "restore": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "操作结果包含 success 和渠道 ID。"
+          },
+          "400": {
+            "description": "渠道不符合转换条件。"
+          }
+        }
+      }
+    },
     "/pg/dubias/estimate": {
       "post": {
         "tags": [

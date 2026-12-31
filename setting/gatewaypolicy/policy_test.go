@@ -12,7 +12,9 @@ func TestGatewayPolicyValidation(t *testing.T) {
 	policy, err := Parse(string(raw))
 	require.NoError(t, err)
 	require.True(t, policy.Enabled)
-	for _, raw := range []string{`null`, `{"limits":[{"round":-1}]}`, `{"sample_percent":101}`, `{"unknown":true}`, `{"routes":[{"name":"auto","members":[{"model":"auto","context":2}]}]}`, `{"intent_model":"gpt"}`} {
+	_, err = Parse(`{"intent_model":"gpt-6-luna"}`)
+	require.NoError(t, err)
+	for _, raw := range []string{`null`, `{"limits":[{"round":-1}]}`, `{"sample_percent":101}`, `{"unknown":true}`, `{"routes":[{"name":"auto","members":[{"model":"auto","context":2}]}]}`, `{"intent_model":"bad model"}`} {
 		_, err := Parse(raw)
 		require.Error(t, err, raw)
 	}

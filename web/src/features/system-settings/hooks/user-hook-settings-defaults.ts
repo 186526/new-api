@@ -27,6 +27,7 @@ export type UserHookSettingsDefaults = {
   'user_hook.allow_search': boolean
   'user_hook.allow_fetch': boolean
   'user_hook.allow_safeguard': boolean
+  'user_hook.allow_decide': boolean
   'user_hook.allowed_groups': string[]
 }
 
@@ -41,5 +42,6 @@ export const USER_HOOK_SETTINGS_DEFAULTS: UserHookSettingsDefaults = {
   'user_hook.allow_search': false,
   'user_hook.allow_fetch': false,
   'user_hook.allow_safeguard': false,
+  'user_hook.allow_decide': false,
   'user_hook.allowed_groups': [],
 }

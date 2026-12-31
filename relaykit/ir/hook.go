@@ -61,6 +61,14 @@ func DecodeRequest(route Route, raw []byte) (*Request, error) {
 		if err := decodeConversation(route, raw, conversation); err != nil {
 			return nil, err
 		}
+	} else if route.Family == Decision {
+		masked, _, err := DecisionHookBody(raw)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(masked, body); err != nil {
+			return nil, err
+		}
 	} else if err := json.Unmarshal(raw, body); err != nil {
 		return nil, err
 	}
@@ -143,6 +151,13 @@ func ApplyHookView(route Route, raw []byte, view json.RawMessage) ([]byte, error
 		}
 	}
 	result := raw
+	var media *DecisionMedia
+	if route.Family == Decision {
+		result, media, err = DecisionHookBody(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for key, value := range after {
 		if equalValue(value, before[key]) {
 			continue
@@ -166,6 +181,9 @@ func ApplyHookView(route Route, raw []byte, view json.RawMessage) ([]byte, error
 		if err != nil {
 			return nil, err
 		}
+	}
+	if media != nil {
+		return media.Restore(result)
 	}
 	return result, nil
 }

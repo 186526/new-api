@@ -76,7 +76,7 @@ func NativeRelayFormatFor(channelType int) (types.RelayFormat, bool) {
 		constant.ChannelTypeSunoAPI, constant.ChannelTypeKling,
 		constant.ChannelTypeJimeng, constant.ChannelTypeVidu,
 		constant.ChannelTypeDoubaoVideo, constant.ChannelTypeSora,
-		constant.ChannelTypeTaskPlugin:
+		constant.ChannelTypeTypeSafe, constant.ChannelTypeSystemOneCompatible, constant.ChannelTypeTaskPlugin:
 		return "", false
 	}
 	// Every remaining channel type, including the unnamed numbers, folds into

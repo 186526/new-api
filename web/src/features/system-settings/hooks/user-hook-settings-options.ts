@@ -34,6 +34,7 @@ const VALUE_KEYS: Array<{
   { field: 'allowSearch', key: 'user_hook.allow_search' },
   { field: 'allowFetch', key: 'user_hook.allow_fetch' },
   { field: 'allowSafeguard', key: 'user_hook.allow_safeguard' },
+  { field: 'allowDecide', key: 'user_hook.allow_decide' },
 ]
 
 export function userHookFormValues(
@@ -50,6 +51,7 @@ export function userHookFormValues(
     allowSearch: defaults['user_hook.allow_search'],
     allowFetch: defaults['user_hook.allow_fetch'],
     allowSafeguard: defaults['user_hook.allow_safeguard'],
+    allowDecide: defaults['user_hook.allow_decide'],
     allowedGroups: defaults['user_hook.allowed_groups'],
   }
 }

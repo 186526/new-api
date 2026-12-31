@@ -33,13 +33,5 @@ func SetSystemOneRouter(router *gin.Engine) {
 		group.GET("/models/:name", controller.SystemOneModelNotFound)
 	}
 
-	decision := group.Group("/systemone")
-	decision.Use(middleware.SystemOneBodyLimit())
-	decision.Use(middleware.GatewayHook(), middleware.SystemOneModelGuard())
-	decision.Use(middleware.Distribute())
-	{
-		decision.POST("", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatSystemOne)
-		})
-	}
+	registerDecision(group, "/systemone", types.RelayFormatSystemOne, false)
 }

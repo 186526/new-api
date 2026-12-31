@@ -137,8 +137,8 @@ func Parse(raw string) (Policy, error) {
 	if policy.SamplePercent < 0 || policy.SamplePercent > 100 || policy.ShadowQuota < 0 || policy.ShadowQuota > 1<<31-1 {
 		return Policy{}, fmt.Errorf("invalid sampling rate or shadow quota")
 	}
-	if policy.IntentModel != "" && !common.IsSystemOneModel(policy.IntentModel) {
-		return Policy{}, fmt.Errorf("intent model must support System One")
+	if len(policy.IntentModel) > 255 || strings.ContainsAny(policy.IntentModel, " \t\n\r,?#") || strings.Contains(policy.IntentModel, "..") {
+		return Policy{}, fmt.Errorf("invalid intent model")
 	}
 	for _, limit := range policy.Limits {
 		if limit.TokenID < 0 || limit.Round < 0 || limit.Session < 0 || limit.Round > 1<<31-1 || limit.Session > 1<<31-1 || limit.Round+limit.Session == 0 {

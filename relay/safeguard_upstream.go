@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"github.com/186526/new-api/common"
@@ -15,7 +14,7 @@ import (
 	"github.com/186526/new-api/pkg/billingexpr"
 	relaycommon "github.com/186526/new-api/relay/common"
 	relayconstant "github.com/186526/new-api/relay/constant"
-	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relaykit/decision"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
@@ -67,16 +66,15 @@ func relaySystemOneDecision(ctx context.Context, ginCtx *gin.Context, policy saf
 	if problems := ValidateSystemOneBody(body, false, false); len(problems) > 0 {
 		return nil, fmt.Errorf("safeguard: systemone body rejected: %s", systemOneValidationSummary(problems))
 	}
-	model, _ := policy.Selected()
-	request := &dto.SystemOneRequest{Model: model, RawBody: json.RawMessage(body)}
-	callCtx, restore, err := enterSafeguardUpstream(ctx, ginCtx, policy, model, int(relayconstant.RelayModeSystemOne))
+	if ginCtx == nil {
+		return nil, safeguard.ErrNoGinContext
+	}
+	callCtx := decisionChild(ctx, ginCtx, "/v1/systemone")
+	// Older deployments use arbitrary names for private System One judges.
+	callCtx.Set("decision_internal_systemone", true)
+	answer, err := runInternalDecision(callCtx, decision.SystemOne, body, safeguardSelectGroup(ginCtx, policy))
 	if err != nil {
 		return nil, err
-	}
-	defer restore()
-	answer, apiErr := runSafeguardSystemOneRound(callCtx, request, body, safeguard.NoBilling(ctx))
-	if apiErr != nil {
-		return nil, safeguardUpstreamError("systemone", apiErr)
 	}
 	// The safeguard package maps this answer; a body it cannot read is a failed
 	// judgement, so a JSON syntax error is reported here instead of a verdict.
@@ -96,23 +94,8 @@ func enterSafeguardUpstream(ctx context.Context, ginCtx *gin.Context, policy saf
 		return nil, nil, safeguard.ErrNoGinContext
 	}
 	original := ginCtx.Request
-	callCtx := ginCtx.Copy()
-	callCtx.Request = original.Clone(ctx)
-	service.BeginGatewayBudgetChild(callCtx)
-	// The copy inherits the caller's keys, and the ones the distributor set for
-	// the request being judged — the pinned channel above all — would make the
-	// judge land on that channel instead of one serving the judge's model.
-	for _, key := range safeguardInheritedKeys {
-		delete(callCtx.Keys, key)
-	}
+	callCtx, callConstraints := judgingContext(ctx, ginCtx)
 	requestPath := safeguardRequestPath(relayMode)
-	constraints := service.GetChannelConstraints(ginCtx)
-	callConstraints := &hostdto.ChannelConstraints{Pins: slices.Clone(constraints.Pins)}
-	for _, filter := range constraints.Filters {
-		if filter.Kind != hostdto.FilterRequestPath {
-			callConstraints.AddFilter(filter)
-		}
-	}
 	callConstraints.AddFilter(hostdto.ChannelFilter{Kind: hostdto.FilterRequestPath, RequestPath: requestPath})
 	common.SetContextKey(callCtx, constant.ContextKeyChannelConstraints, callConstraints)
 	selected, selectedGroup, selectErr := service.SelectChannelForRequest(callCtx, modelName, &service.RetryParam{
@@ -135,6 +118,26 @@ func enterSafeguardUpstream(ctx context.Context, ginCtx *gin.Context, policy saf
 		callCtx.Request = original
 	}
 	return callCtx, restore, nil
+}
+
+func judgingContext(ctx context.Context, ginCtx *gin.Context) (*gin.Context, *hostdto.ChannelConstraints) {
+	callCtx := ginCtx.Copy()
+	callCtx.Request = ginCtx.Request.Clone(ctx)
+	service.BeginGatewayBudgetChild(callCtx)
+	// The copy inherits the caller's keys, and the ones the distributor set for
+	// the request being judged — the pinned channel above all — would make the
+	// judge land on that channel instead of one serving the judge's model.
+	for _, key := range safeguardInheritedKeys {
+		delete(callCtx.Keys, key)
+	}
+	constraints := service.GetChannelConstraints(ginCtx)
+	callConstraints := &hostdto.ChannelConstraints{Pins: slices.Clone(constraints.Pins)}
+	for _, filter := range constraints.Filters {
+		if filter.Kind != hostdto.FilterRequestPath {
+			callConstraints.AddFilter(filter)
+		}
+	}
+	return callCtx, callConstraints
 }
 
 // safeguardInheritedKeys are the request-scoped keys the judge's copy must not
@@ -218,80 +221,6 @@ func refundSafeguardRound(c *gin.Context, info *relaycommon.RelayInfo, skipBilli
 	if !skipBilling {
 		service.RefundRequestBilling(c, info)
 	}
-}
-
-// runSafeguardSystemOneRound forwards one System One body the way
-// SystemOneHelper does: model mapping, the upstream path, the adaptor, and
-// settlement on the caller's billing session.
-func runSafeguardSystemOneRound(c *gin.Context, request *dto.SystemOneRequest, rawBody []byte, skipBilling bool) ([]byte, *types.NewAPIError) {
-	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatSystemOne, request, nil)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
-	}
-	info.InitChannelMeta(c)
-	info.RequestURLPath = relaycommon.SystemOneUpstreamRequestPath("/v1/systemone")
-	if err := helper.ModelMappedHelper(c, info, request); err != nil {
-		return nil, types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
-	}
-	if !skipBilling {
-		if apiErr := PrepareRequestBilling(c, info); apiErr != nil {
-			service.RefundRequestBilling(c, info)
-			return nil, apiErr
-		}
-	}
-	answer, apiErr := sendSafeguardSystemOne(c, info, rawBody)
-	if apiErr != nil {
-		return nil, refundSystemOneRound(c, info, skipBilling, apiErr)
-	}
-	if !skipBilling {
-		service.PostTextConsumeQuota(c, info, systemOneUsage(answer), nil)
-	}
-	return answer, nil
-}
-
-// sendSafeguardSystemOne maps the model onto the channel's upstream name and
-// runs the adaptor exactly as SystemOneHelper does.
-func sendSafeguardSystemOne(c *gin.Context, info *relaycommon.RelayInfo, rawBody []byte) ([]byte, *types.NewAPIError) {
-	jsonData, err := buildSystemOneRequestBody(rawBody, info.OriginModelName, info.UpstreamModelName)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-	outbound, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-	defer closer.Close()
-	adaptor := GetAdaptor(info.ApiType)
-	if adaptor == nil {
-		return nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
-	}
-	adaptor.Init(info)
-	resp, err := adaptor.DoRequest(c, info, outbound)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
-	httpResp, ok := resp.(*http.Response)
-	if !ok || httpResp == nil {
-		return nil, types.NewOpenAIError(errors.New("invalid http response"), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return nil, systemOneFailure(c, httpResp, c.GetString("status_code_mapping"))
-	}
-	answer, err := readSystemOneSuccessBody(httpResp)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
-	}
-	return answer, nil
-}
-
-// refundSystemOneRound releases the reservation of a round that produced no
-// answer, so a failed judgement is never charged.
-func refundSystemOneRound(c *gin.Context, info *relaycommon.RelayInfo, noBilling bool, apiErr *types.NewAPIError) *types.NewAPIError {
-	if !noBilling {
-		service.RefundRequestBilling(c, info)
-	}
-	return apiErr
 }
 
 // safeguardUpstreamError turns an adaptor or billing fault into the error the

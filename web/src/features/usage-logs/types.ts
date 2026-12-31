@@ -253,6 +253,7 @@ export interface LogOtherData {
     // How this attempt built its upstream body (admin only)
     request_shape?: RequestShapeInfo
     virtual_model?: VirtualRoute
+    decision?: Record<string, unknown>
     cache_break?: CacheBreak
     replay_id?: string
     task_plugin?: TaskPluginInfo

@@ -43,6 +43,13 @@ describe('gateway policy document', () => {
       shadow_quota: 0,
     })
   })
+  it('accepts decision model names and aliases for intent', () => {
+    for (const model of ['decision-fast', 'gpt-6-luna', 'jev-latest']) {
+      expect(gatewayPolicy.parse({ intent_model: model }).intent_model).toBe(
+        model
+      )
+    }
+  })
   const example = gatewayExample.routes[0]
   it.each([
     { rolling: [{ user_id: 3, group: 'x', quota: 10, window: '1h' }] },
@@ -52,7 +59,7 @@ describe('gateway policy document', () => {
     { sample_percent: 101 },
     { replay_capture: 'false' },
     { shadow_quota: 2147483648 },
-    { intent_model: 'chat' },
+    { intent_model: 'invalid model' },
     { unknown: true },
     { limits: [{ group: 'vip' }] },
     { limits: [{ round: -1 }] },

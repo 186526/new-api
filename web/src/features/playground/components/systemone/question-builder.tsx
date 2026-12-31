@@ -238,6 +238,7 @@ function ScoreLevels(props: {
  * because a choice list cannot become a score list.
  */
 function QuestionCard(props: {
+  native?: 'openai_decisions' | 'gemini_decisions'
   question: SystemOneQuestion
   index: number
   disabled?: boolean
@@ -306,9 +307,13 @@ function QuestionCard(props: {
               changeType(event.currentTarget.value as SystemOneQuestionType)
             }
           >
-            {SYSTEM_ONE_QUESTION_TYPES.map((type) => (
+            {SYSTEM_ONE_QUESTION_TYPES.filter(
+              (type) => !props.native || type !== 'box'
+            ).map((type) => (
               <NativeSelectOption key={type} value={type}>
-                {typeLabel(type, t)}
+                {props.native === 'openai_decisions' && type === 'noul'
+                  ? 'Predicate'
+                  : typeLabel(type, t)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -353,7 +358,7 @@ function QuestionCard(props: {
         />
       </Field>
 
-      {question.type === 'noul' && (
+      {question.type === 'noul' && props.native !== 'openai_decisions' && (
         <div className='grid gap-2 sm:grid-cols-2'>
           <Field>
             <FieldLabel htmlFor={`${baseId}-true`}>
@@ -433,6 +438,7 @@ function QuestionCard(props: {
  * and renames a duplicate rather than sending two questions under one key.
  */
 export function QuestionBuilder(props: {
+  native?: 'openai_decisions' | 'gemini_decisions'
   questions: SystemOneQuestion[]
   disabled?: boolean
   problems: Map<string, SystemOneProblem[]>
@@ -453,6 +459,7 @@ export function QuestionBuilder(props: {
               // eslint-disable-next-line react/no-array-index-key -- Questions are edited in place and may share a name while being renamed.
               key={index}
               question={question}
+              native={props.native}
               index={index}
               disabled={props.disabled}
               problems={props.problems.get(question.name.trim()) ?? []}

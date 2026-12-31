@@ -89,6 +89,10 @@ type TaskRequest struct {
 	Seconds json.RawMessage `json:"seconds,omitempty"`
 }
 type DecisionRequest struct {
+	Input  json.RawMessage `json:"input,omitempty"`
+	Assets json.RawMessage `json:"assets,omitempty"`
+	Images json.RawMessage `json:"images,omitempty"`
+
 	State     json.RawMessage `json:"state,omitempty"`
 	Questions json.RawMessage `json:"questions,omitempty"`
 }

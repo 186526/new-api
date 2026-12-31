@@ -92,6 +92,8 @@ const CONFIGURATION_BLOCKS = {
   extraSettings: {
     section: 'other',
     fields: [
+      'decision',
+      'decisionModels',
       'balance_source',
       'proxy',
       'http_protocol',
@@ -206,6 +208,8 @@ export function getChannelConfigurationState(
           (values.type === 14 && values.claude_beta_query)))
     ),
     extraSettings: Boolean(
+      values.decision ||
+      hasConfiguredJson(values.decisionModels) ||
       (values.type === 1 && values.balance_source === 'commandcode') ||
       values.proxy?.trim() ||
       (values.http_protocol && values.http_protocol !== 'auto') ||

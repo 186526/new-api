@@ -22,9 +22,83 @@ import { StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
+import { decisionProtocols } from '@/lib/decision-protocols'
 
 import type { Model } from '../types'
 import { ModelSquareStatus } from './model-square-status'
+
+function DecisionConnections({ model }: { model: Model }) {
+  const { t } = useTranslation()
+  const rows = model.bound_channels?.flatMap(
+    (channel) =>
+      channel.decisions?.map((item) => ({ ...item, channel: channel.name })) ??
+      []
+  )
+  if (!rows?.length) return null
+  const mediaLabels: Record<string, string> = {
+    image: t('Images'),
+    audio: t('Audio'),
+    video: t('Video'),
+    remote: t('Remote images'),
+    pdf: 'PDF',
+    document: 'PDF',
+    multipart: 'Multipart',
+    none: t('None'),
+  }
+  const fallback = t('Default')
+  return (
+    <section className='space-y-3'>
+      <h3 className='font-medium'>{t('Decision models')}</h3>
+      <StaticDataTable
+        data={rows}
+        columns={[
+          { id: 'channel', header: t('Channel'), cell: (row) => row.channel },
+          { id: 'model', header: t('Model'), cell: (row) => row.model },
+          {
+            id: 'provider',
+            header: t('Provider'),
+            cell: (row) => row.provider,
+          },
+          {
+            id: 'protocol',
+            header: t('Protocol'),
+            cell: (row) => decisionProtocols[row.protocol] ?? row.protocol,
+          },
+          {
+            id: 'questions',
+            header: t('Limit question types'),
+            cell: (row) =>
+              row.question_types
+                ?.map((kind) => (kind === 'none' ? t('None') : kind))
+                .join(' · ') || fallback,
+          },
+          {
+            id: 'media',
+            header: t('Limit media'),
+            cell: (row) =>
+              row.media?.map((kind) => mediaLabels[kind] ?? kind).join(' · ') ||
+              fallback,
+          },
+          {
+            id: 'max_questions',
+            header: t('Max questions'),
+            cell: (row) => row.max_questions || fallback,
+          },
+          {
+            id: 'max_images',
+            header: t('Max images'),
+            cell: (row) => row.max_images || fallback,
+          },
+          {
+            id: 'context',
+            header: t('Context length'),
+            cell: (row) => row.context || fallback,
+          },
+        ]}
+      />
+    </section>
+  )
+}
 
 export function ModelConnections(props: { model: Model }) {
   const { t } = useTranslation()
@@ -58,6 +132,7 @@ export function ModelConnections(props: { model: Model }) {
           <EmptyState title={t('No available channels')} />
         )}
       </section>
+      <DecisionConnections model={props.model} />
       <section className='space-y-3'>
         <h3 className='font-medium'>{t('Enable Groups')}</h3>
         <div className='flex flex-wrap gap-2'>
@@ -75,7 +150,15 @@ export function ModelConnections(props: { model: Model }) {
         <h3 className='font-medium'>{t('Supported endpoints')}</h3>
         <div className='flex flex-wrap gap-2'>
           {props.model.supported_endpoints?.map((endpoint) => (
-            <StatusBadge key={endpoint} variant='neutral' label={endpoint} />
+            <StatusBadge
+              key={endpoint}
+              variant='neutral'
+              label={
+                Object.entries(decisionProtocols).find(
+                  ([protocol]) => protocol === endpoint
+                )?.[1] ?? endpoint
+              }
+            />
           ))}
           {!props.model.supported_endpoints?.length && (
             <span className='text-muted-foreground text-sm'>

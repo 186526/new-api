@@ -28,7 +28,7 @@ func ListSystemOneModels(c *gin.Context) {
 		common.WriteTypeSafeError(c, http.StatusInternalServerError, "failed to load models")
 		return
 	}
-	names := FilterSystemOneModels(service.GetGroupsEnabledModels(groups.ownerGroups))
+	names := middleware.DecisionNames(c, groups.ownerGroups, service.GetGroupsEnabledModels(groups.ownerGroups))
 	if limit, enabled := tokenModelLimitForList(c); enabled {
 		names = slices.DeleteFunc(names, func(name string) bool {
 			return !middleware.TokenModelLimitAllows(limit, name)

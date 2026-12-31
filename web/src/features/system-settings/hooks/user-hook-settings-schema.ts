@@ -64,6 +64,7 @@ export function createUserHookSettingsSchema(t: TFunction) {
     allowSearch: z.boolean(),
     allowFetch: z.boolean(),
     allowSafeguard: z.boolean(),
+    allowDecide: z.boolean(),
     allowedGroups: z.array(z.string()),
   })
 }

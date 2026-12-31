@@ -47,3 +47,16 @@ func ErrorShapeOf(c *gin.Context) ErrorShape {
 func AnswersInTypeSafeShape(c *gin.Context) bool {
 	return ErrorShapeOf(c) == ErrorShapeTypeSafe
 }
+
+const ErrorShapeGemini ErrorShape = "gemini_decisions"
+
+func WriteGeminiError(c *gin.Context, status int, message string) {
+	c.JSON(status, gin.H{"error": gin.H{"code": status, "message": message, "status": GeminiStatus(status)}})
+}
+func GeminiStatus(status int) string {
+	code := map[int]string{400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 413: "RESOURCE_EXHAUSTED", 415: "INVALID_ARGUMENT", 422: "INVALID_ARGUMENT", 429: "RESOURCE_EXHAUSTED", 502: "UNAVAILABLE", 503: "UNAVAILABLE", 504: "DEADLINE_EXCEEDED"}[status]
+	if code == "" {
+		code = "INTERNAL"
+	}
+	return code
+}

@@ -289,10 +289,10 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 			return GenRelayInfoAlphaSearch(c, request), nil
 		}
 		return nil, errors.New("request is not a AlphaSearchRequest")
-	case types.RelayFormatSystemOne:
+	case types.RelayFormatSystemOne, types.RelayFormatGeminiDecisions, types.RelayFormatOpenAIDecisions:
 		if request, ok := request.(*dto.SystemOneRequest); ok {
 			info = genBaseRelayInfo(c, request)
-			info.RelayFormat = types.RelayFormatSystemOne
+			info.RelayFormat = relayFormat
 			break
 		}
 		return nil, errors.New("request is not a SystemOneRequest")

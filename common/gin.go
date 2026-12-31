@@ -366,6 +366,10 @@ func ApiError(c *gin.Context, err error) {
 // ApiErrorStatus is ApiError with another HTTP status. fields adds response
 // fields such as a stable error code or data.
 func ApiErrorStatus(c *gin.Context, status int, err error, fields ...gin.H) {
+	if ErrorShapeOf(c) == ErrorShapeGemini {
+		WriteGeminiError(c, status, err.Error())
+		return
+	}
 	if AnswersInTypeSafeShape(c) {
 		WriteTypeSafeError(c, status, TypeSafeMessage(status, err))
 		return

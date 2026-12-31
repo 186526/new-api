@@ -167,7 +167,7 @@ export function createSchema(t: TFunction) {
           context.addIssue({
             code: 'custom',
             path: ['sysoneModel'],
-            message: t('Enter the System One judge model.'),
+            message: t('Enter the decision model.'),
           })
         }
       }

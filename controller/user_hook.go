@@ -73,6 +73,7 @@ func GetUserHookGuardrails(c *gin.Context) {
 		"allow_model_rewrite": settings.AllowModelRewrite,
 		"allow_respond":       settings.AllowRespond,
 		"allow_routing_hints": settings.AllowRoutingHints,
+		"allow_decide":        settings.AllowDecide,
 		"allow_search":        settings.AllowSearch, "allow_fetch": settings.AllowFetch, "allow_safeguard": settings.AllowSafeguard,
 		"runtime_bundled": hookjs.Bundled(),
 	})

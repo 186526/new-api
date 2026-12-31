@@ -6,9 +6,8 @@ import (
 	"github.com/186526/new-api/constant"
 )
 
-// IsSystemOneModel reports whether a model name belongs to the decision family
-// the System One contract serves. A request that names any other model cannot be
-// answered by the contract, and retrying it on another channel never will.
+// IsSystemOneModel recognizes legacy Jev names. Decision capabilities for
+// other names are resolved per channel by ResolveDecisionTarget.
 func IsSystemOneModel(modelName string) bool {
 	return strings.HasPrefix(modelName, constant.SystemOneModelPrefix)
 }
