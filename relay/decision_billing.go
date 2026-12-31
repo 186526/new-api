@@ -2,23 +2,24 @@ package relay
 
 import (
 	"errors"
-	"github.com/186526/new-api/constant"
-	"github.com/186526/new-api/middleware"
-	relaycommon "github.com/186526/new-api/relay/common"
-	"github.com/186526/new-api/setting/operation_setting"
-	"github.com/186526/new-api/setting/websearch_setting"
-	"github.com/186526/new-api/tokenkit"
 	"slices"
 	"strings"
 
 	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/middleware"
+	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/pkg/billingexpr"
+	relaycommon "github.com/186526/new-api/relay/common"
 	media "github.com/186526/new-api/relay/decision"
 	"github.com/186526/new-api/relay/helper"
 	kit "github.com/186526/new-api/relaykit/decision"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/types"
 	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/setting/operation_setting"
+	"github.com/186526/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -33,11 +34,20 @@ func (run *decisionRun) priceName() string {
 			}
 		}
 	}
-	names := []string{"decisions/" + actual, actual}
-	if member != actual && !common.KnownDecision(actual) {
-		names = append(names, "decisions/"+member, member)
+	if price := decisionModelPrice(actual); price != "" || member == actual || !run.info.IsModelMapped {
+		return price
 	}
-	for _, name := range names {
+	// Private deployments can share a model prefix with public models. Only
+	// fall back to the member price when the group does not expose the target.
+	routes, err := model.EnabledChannelRouteAbilities(run.info.UsingGroup, []string{actual}, common.MemoryCacheEnabled)
+	if err != nil || len(routes) != 0 {
+		return ""
+	}
+	return decisionModelPrice(member)
+}
+
+func decisionModelPrice(modelName string) string {
+	for _, name := range []string{"decisions/" + modelName, modelName} {
 		if helper.HasPriceOrRatioEntry(name) {
 			return name
 		}

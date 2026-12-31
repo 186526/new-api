@@ -14,6 +14,48 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestDecisionDeploymentPricing(t *testing.T) {
+	const public = "jev-latest"
+	const deployment = "jev-1.13-free"
+	for _, test := range []struct {
+		name, pricing string
+		published     bool
+		charge        int
+	}{
+		{"internal deployment", `{"jev-latest":2}`, false, 22},
+		{"deployment price wins", `{"jev-latest":2,"decisions/jev-1.13-free":3}`, false, 33},
+		{"unpriced public target", `{"jev-latest":2}`, true, 0},
+		{"missing price", `{}`, false, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stack := newDecisionStack(t, test.pricing)
+			hits := decisionStub{kind: constant.ChannelTypeOpenAI, name: public, handler: func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Equal(t, deployment, gjson.GetBytes(body, "model").Str)
+				_, _ = io.WriteString(w, decisionGood)
+			}}.install(t)
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", public).Update("model_mapping", `{"jev-latest":"jev-1.13-free"}`).Error)
+			if test.published {
+				other := jevStub()
+				other.name = deployment
+				other.install(t)
+			}
+			result := serveSystemOneDecision(stack.engine, "/v1/decisions", stack.key, "", fmt.Sprintf(decisionOpenAI, public))
+			if test.charge == 0 {
+				require.Equal(t, 400, result.Code, result.Body.String())
+				require.Zero(t, hits.Load())
+				stack.checkCharges(t, 0, 0)
+				return
+			}
+			require.Equal(t, 200, result.Code, result.Body.String())
+			require.Equal(t, public, gjson.GetBytes(result.Body.Bytes(), "model").Str)
+			require.EqualValues(t, 1, hits.Load())
+			stack.checkCharges(t, test.charge, 1)
+		})
+	}
+}
+
 func TestDecisionLunaCacheBilling(t *testing.T) {
 	stack := newDecisionStack(t, `{}`)
 	require.NoError(t, model.DB.AutoMigrate(&model.PromptCacheEvent{}))
