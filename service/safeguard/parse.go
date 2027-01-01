@@ -12,7 +12,7 @@ import (
 // verdictDocument is the answer the LLM backend asks for.
 type verdictDocument struct {
 	Verdicts map[string]struct {
-		Flagged     bool   `json:"flagged"`
+		Flagged     *bool  `json:"flagged"`
 		Explanation string `json:"explanation"`
 	} `json:"verdicts"`
 }
@@ -56,9 +56,21 @@ func extractJSONObject(body []byte) ([]byte, bool) {
 // the omission, so the caller can see the judgement was incomplete rather than
 // assume a pass.
 func parseVerdicts(body []byte, calls []dto.ToolCallRequest) ([]Verdict, error) {
-	object, ok := extractJSONObject(body)
-	if !ok {
-		return nil, fmt.Errorf("safeguard: the judge answered no JSON object")
+	return parseJudgeOutput(body, calls, false)
+}
+
+func parsePendingVerdicts(body []byte, calls []dto.ToolCallRequest) ([]Verdict, error) {
+	return parseJudgeOutput(body, calls, true)
+}
+
+func parseJudgeOutput(body []byte, calls []dto.ToolCallRequest, pending bool) ([]Verdict, error) {
+	object := body
+	if !pending {
+		var ok bool
+		object, ok = extractJSONObject(body)
+		if !ok {
+			return nil, fmt.Errorf("safeguard: the judge answered no JSON object")
+		}
 	}
 	var document verdictDocument
 	if err := json.Unmarshal(object, &document); err != nil {
@@ -67,12 +79,17 @@ func parseVerdicts(body []byte, calls []dto.ToolCallRequest) ([]Verdict, error) 
 	if len(document.Verdicts) == 0 {
 		return nil, fmt.Errorf("safeguard: the judge answered no verdicts")
 	}
+	if pending && len(document.Verdicts) != len(calls) {
+		return nil, fmt.Errorf("safeguard: mismatched pending verdict count")
+	}
 	verdicts := make([]Verdict, 0, len(calls))
 	for _, call := range calls {
 		verdict := Verdict{ID: call.ID}
-		if answered, found := document.Verdicts[call.ID]; found {
-			verdict.Flagged = answered.Flagged
+		if answered, found := document.Verdicts[call.ID]; found && answered.Flagged != nil {
+			verdict.Flagged = *answered.Flagged
 			verdict.Explanation = strings.TrimSpace(answered.Explanation)
+		} else if pending {
+			return nil, fmt.Errorf("safeguard: missing pending verdict")
 		} else {
 			verdict.Explanation = "the judge returned no verdict for this call"
 		}

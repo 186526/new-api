@@ -17,16 +17,17 @@ const maxRestoreBytes = 64 << 10
 const maxRestorablePlaceholder = 32
 
 type Session struct {
-	policy          *Policy
-	key             []byte
-	nonce           string
-	tokens          map[string]string
-	restore         map[string]string
-	counts          map[string]int
-	scanned         int
-	matches         int
-	restoreBytes    int
-	restorePrefixes map[string]struct{}
+	claudeSafeguards []byte
+	policy           *Policy
+	key              []byte
+	nonce            string
+	tokens           map[string]string
+	restore          map[string]string
+	counts           map[string]int
+	scanned          int
+	matches          int
+	restoreBytes     int
+	restorePrefixes  map[string]struct{}
 	// detectors holds the detector the caller installed; collector is the
 	// collector answering the walk that is running.
 	detectors SpanDetector

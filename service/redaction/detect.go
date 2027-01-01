@@ -51,8 +51,17 @@ func (s *Session) finishRewritten(raw []byte, rewritten any, format Format) ([]b
 	if len(s.counts) == 0 {
 		return raw, nil
 	}
-	if document, ok := rewritten.(map[string]any); ok {
-		dropRewrittenSafeguards(document, format)
+	if document, ok := rewritten.(map[string]any); ok && format == Claude {
+		if safeguards, present := document["safeguards"]; present {
+			// A rewritten transcript no longer matches the upstream classifier
+			// context. Only the local judge may read its redacted copy.
+			sanitized, err := json.Marshal(safeguards)
+			if err != nil {
+				return nil, ErrInvalidDocument
+			}
+			s.claudeSafeguards = sanitized
+			delete(document, "safeguards")
+		}
 	}
 	out, err := json.Marshal(rewritten)
 	if err != nil {

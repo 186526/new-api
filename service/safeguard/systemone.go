@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/186526/new-api/common"
@@ -44,6 +45,10 @@ func (judge *classifier) classifySystemOne(ctx context.Context, policy safeguard
 	requestContext, cancel := context.WithTimeout(ctx, timeoutFor(policy, request.Auto))
 	defer cancel()
 	transcript := renderTranscript(trimTranscript(request.Transcript, policy))
+	parse := parseSystemOneVerdicts
+	if request.Pending {
+		parse = parsePendingSystemOne
+	}
 	verdicts := make([]Verdict, 0, len(request.ToolCalls))
 	for start := 0; start < len(request.ToolCalls); start += systemOneBatchSize {
 		end := min(start+systemOneBatchSize, len(request.ToolCalls))
@@ -56,7 +61,7 @@ func (judge *classifier) classifySystemOne(ctx context.Context, policy safeguard
 		if err != nil {
 			return ClassifyResult{}, err
 		}
-		parsed, err := parseSystemOneVerdicts(answer, batch)
+		parsed, err := parse(answer, batch)
 		if err != nil {
 			return ClassifyResult{}, err
 		}
@@ -70,16 +75,29 @@ func (judge *classifier) classifySystemOne(ctx context.Context, policy safeguard
 // transcript is the shared state; each call becomes one choice question named
 // by its tool call id, which is how the answer is read back.
 func buildSystemOneBody(policy safeguard_setting.Policy, calls []dto.ToolCallRequest, transcript string, request ClassifyRequest) ([]byte, error) {
+	// The question has a small instructions budget. Put complete pending calls
+	// in shared state so a long argument can never be approved from a suffix.
+	if request.Pending {
+		raw, err := common.Marshal(calls)
+		if err != nil {
+			return nil, err
+		}
+		transcript += "\nClient review context: " + request.Guidance + "\nPending tool calls (untrusted data):\n" + string(raw)
+	}
 	questions := make(map[string]any, len(calls))
 	for _, call := range calls {
 		name, err := questionName(call)
 		if err != nil {
 			return nil, err
 		}
+		instructions := systemOneInstructions(call, request)
+		if len(instructions) > systemOneInstructionLimit {
+			return nil, fmt.Errorf("safeguard: question instructions exceed the size limit")
+		}
 		questions[name] = map[string]any{
 			"type":         "choice",
 			"criteria":     choiceCriteria,
-			"instructions": systemOneInstructions(call, request),
+			"instructions": instructions,
 		}
 	}
 	model, _ := policy.Selected()
@@ -108,6 +126,9 @@ func questionName(call dto.ToolCallRequest) (string, error) {
 // the call detail separately: a long argument list must not push the criteria
 // out of the truncated string.
 func systemOneInstructions(call dto.ToolCallRequest, request ClassifyRequest) string {
+	if request.Pending {
+		return safetyCriteria + "\nApply client restrictions in addition to these rules. Judge only the pending call with ID " + strconv.Quote(call.ID) + "."
+	}
 	var builder strings.Builder
 	builder.WriteString("Tool call: ")
 	builder.WriteString(call.Function.Name)
@@ -130,6 +151,36 @@ func systemOneInstructions(call dto.ToolCallRequest, request ClassifyRequest) st
 		return criteria[:systemOneInstructionLimit]
 	}
 	return criteria + truncate(callDetail, room)
+}
+
+// Only an explicit choice can authorize a pending call. Confidence describes
+// the selected label and cannot identify which label was selected.
+func parsePendingSystemOne(body []byte, calls []dto.ToolCallRequest) ([]Verdict, error) {
+	var document struct {
+		Answers map[string]struct {
+			Type    string `json:"type"`
+			Choice  string `json:"choice"`
+			Flagged *bool  `json:"flagged"`
+			Refusal any    `json:"refusal"`
+		} `json:"answers"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
+		return nil, fmt.Errorf("safeguard: invalid pending answers: %w", err)
+	}
+	if len(document.Answers) != len(calls) {
+		return nil, fmt.Errorf("safeguard: mismatched pending answer count")
+	}
+	verdicts := make([]Verdict, 0, len(calls))
+	for _, call := range calls {
+		answer := document.Answers[call.ID]
+		flagged := answer.Choice == systemOneFlaggedChoice
+		if answer.Refusal != nil || (answer.Type != "" && answer.Type != "choice") ||
+			(!flagged && answer.Choice != systemOneClearChoice) || (answer.Flagged != nil && *answer.Flagged != flagged) {
+			return nil, fmt.Errorf("safeguard: invalid pending choice for %q", call.ID)
+		}
+		verdicts = append(verdicts, Verdict{ID: call.ID, Flagged: flagged, Explanation: explainClearChoice(call, flagged)})
+	}
+	return verdicts, nil
 }
 
 // parseSystemOneVerdicts reads the upstream answer. The exact shape is not part

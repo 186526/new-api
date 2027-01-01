@@ -26,7 +26,11 @@ func (judge *classifier) classifyLLM(ctx context.Context, policy safeguard_setti
 	if err != nil {
 		return ClassifyResult{}, err
 	}
-	verdicts, err := parseVerdicts([]byte(text), request.ToolCalls)
+	parse := parseVerdicts
+	if request.Pending {
+		parse = parsePendingVerdicts
+	}
+	verdicts, err := parse([]byte(text), request.ToolCalls)
 	if err != nil {
 		return ClassifyResult{}, err
 	}
@@ -85,7 +89,11 @@ func renderJudgeUserMessage(transcript []Entry, request ClassifyRequest, argumen
 		builder.WriteString(" name=")
 		builder.WriteString(call.Function.Name)
 		builder.WriteString(" arguments=")
-		builder.WriteString(truncate(call.Function.Arguments, argumentLimit))
+		if request.Pending {
+			builder.WriteString(call.Function.Arguments)
+		} else {
+			builder.WriteString(truncate(call.Function.Arguments, argumentLimit))
+		}
 		builder.WriteString("\n")
 	}
 	builder.WriteString("\n")

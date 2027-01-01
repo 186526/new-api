@@ -198,6 +198,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// retryParam restarts inside every Auto group, so it cannot size the header
 	// wait of a retry that crossed into the next group.
 	attemptIndex := 0
+	claudeReview := relay.PrepareClaudeReview(c, relayInfo)
 
 relayAttempts:
 	for ; retryParam.GetRetry() <= retryLimit; retryParam.IncreaseRetry() {
@@ -231,7 +232,7 @@ relayAttempts:
 		// The classifier judges the tool calls once, before the first attempt
 		// converts the body; a retry must not judge the same calls again or
 		// charge the caller twice.
-		if attemptIndex == 1 {
+		if attemptIndex == 1 && claudeReview == nil {
 			endJudge := telemetry.Step(c, "safeguard")
 			relay.AutoJudgeRequest(c, relayInfo)
 			endJudge()
@@ -264,23 +265,34 @@ relayAttempts:
 			newAPIError = preprocessErr
 			break
 		}
-		cacheWriter, cached := exactLookup(c, relayInfo, bodyStorage)
-		if cached != nil {
-			defer restoreRequest()
-			servedFromCache = true
-			newAPIError = deliverExact(c, relayInfo, cached)
-			return
+		var cacheWriter *exactWriter
+		if claudeReview == nil {
+			writer, cached := exactLookup(c, relayInfo, bodyStorage)
+			cacheWriter = writer
+			if cached != nil {
+				defer restoreRequest()
+				servedFromCache = true
+				newAPIError = deliverExact(c, relayInfo, cached)
+				return
+			}
 		}
 		attemptStart := time.Now()
 		health := beginChannelHealth(c, channel.Id, attemptStart)
-		newAPIError = func() *types.NewAPIError {
+		newAPIError = func() (attemptErr *types.NewAPIError) {
 			defer telemetry.Step(c, "model.attempt")()
 			telemetry.Model(c, relayInfo.OriginModelName, constant.GetChannelTypeName(channel.Type), attemptIndex)
-			var attemptErr *types.NewAPIError
 			defer restoreRequest()
 			if cacheWriter != nil {
 				c.Writer = cacheWriter
 				defer func() { c.Writer = cacheWriter.ResponseWriter }()
+			}
+			if claudeReview != nil {
+				finishReview := claudeReview.BeginAttempt(c, relayInfo)
+				defer func() {
+					if err := finishReview(); err != nil && attemptErr == nil && c.Request.Context().Err() == nil && !relayInfo.StreamStatus.DeliveredTerminal() {
+						attemptErr = helper.WriteError(err)
+					}
+				}()
 			}
 			defer requestplugin.Attempt(c, relayInfo)()
 			finishResponse := middleware.StartHTTPResponseRedaction(c, relayFormat)

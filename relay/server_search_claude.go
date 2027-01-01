@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +124,7 @@ type claudeRound struct {
 	adaptor     channel.Adaptor
 	bridged     bool
 	passThrough bool
+	localReview bool
 }
 
 func (round claudeRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (*dto.Usage, *types.NewAPIError) {
@@ -188,6 +190,17 @@ func (round claudeRound) body(c *gin.Context, info *relaycommon.RelayInfo, reque
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if round.localReview {
+			raw, err := storage.Bytes()
+			if err != nil {
+				return nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+			}
+			filtered, err := sjson.DeleteBytes(raw, "safeguards")
+			if err != nil {
+				return nil, nil, newConvertRequestFailedError(c, info, err)
+			}
+			return bytes.NewReader(filtered), nil, nil
 		}
 		return common.NewReplayableBodyReader(storage), nil, nil
 	}

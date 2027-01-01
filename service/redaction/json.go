@@ -54,6 +54,7 @@ func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
 // RewriteJSONContext redacts a request body and hands the texts that change to
 // the installed detector. Without a detector it walks the body once.
 func (s *Session) RewriteJSONContext(ctx context.Context, raw []byte, format Format) ([]byte, error) {
+	s.claudeSafeguards = nil
 	switch format {
 	case Chat, Responses, Claude, Gemini, Search, Fetch:
 	default:
@@ -100,19 +101,6 @@ func (s *Session) RewriteJSONContext(ctx context.Context, raw []byte, format For
 		return nil, err
 	}
 	return s.finishRewritten(raw, rewritten, format)
-}
-
-// dropRewrittenSafeguards removes the top-level Anthropic safeguards member
-// once the body has been rewritten. That member describes the client's own
-// tool calls, which the rewritten text no longer matches, so forwarding it
-// would describe a request the upstream never receives. A body left unchanged
-// keeps it byte for byte. The anthropic-beta header is not touched: Claude
-// Code reads the feature flag there regardless of the body.
-func dropRewrittenSafeguards(document map[string]any, format Format) {
-	if format != Claude {
-		return
-	}
-	delete(document, "safeguards")
 }
 
 func (s *Session) walkNode(node any, format Format, active scope, key string, depth int) (any, error) {
@@ -313,6 +301,9 @@ func (s *Session) CheckURLComponent(target string) error {
 }
 
 func objectScope(value map[string]any, active scope) scope {
+	if active == toolPayloadScope {
+		return active
+	}
 	if active == toolScope || active == systemScope || active == toolDefinitionScope || active == toolSchemaMapScope {
 		return active
 	}
@@ -374,6 +365,9 @@ func isToolDefinitionContractKey(field string) bool {
 }
 
 func fieldScope(format Format, active scope, parent, field string) scope {
+	if format == Claude && parent == "safeguards" && field == "classifier_context" {
+		return toolPayloadScope
+	}
 	if format == Search {
 		if parent == "" {
 			switch field {

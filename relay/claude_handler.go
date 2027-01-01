@@ -137,6 +137,10 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	round := claudeRound{
 		adaptor:     adaptor,
 		passThrough: model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled,
+		localReview: c.GetBool(claudeReviewActive) && !nativeClaudeReview(info),
+	}
+	if round.localReview {
+		request.DropMember("safeguards")
 	}
 	if !round.passThrough {
 		round.bridged = bridgeApplies(info, types.RelayFormatClaude)

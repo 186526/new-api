@@ -1,9 +1,7 @@
 // Package safeguard judges tool calls with the gateway's own classifier.
 //
-// A judgement is published under the gateway key newapi_safeguard_classifier,
-// never under Anthropic's safeguards or safeguard_results: those describe
-// Anthropic's own classification, and a non-Anthropic upstream cannot honour
-// them. See docs/safeguard-classifier.md.
+// The relay presents historical checks as gateway annotations and pending
+// tool reviews as Messages verdicts. See docs/safeguard-classifier.md.
 //
 // The package builds the judge's request, trims what the judge reads, and
 // parses its answer. Sending that request needs the relay's adaptor and billing
@@ -54,6 +52,8 @@ type ClassifyRequest struct {
 	PermissionMode string
 	Guidance       string
 	Auto           bool
+	// Pending reviews authorize execution and require complete inputs and verdicts.
+	Pending bool
 	// GinContext carries the caller's identity and group to channel selection
 	// and billing. It is the request's own context, not a package global.
 	GinContext *gin.Context

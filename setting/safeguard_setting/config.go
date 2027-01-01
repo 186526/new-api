@@ -1,11 +1,8 @@
 // Package safeguard_setting holds the administrator configuration of the
 // gateway's own safeguard classifier.
 //
-// The classifier judges a tool call before (or beside) a request and publishes
-// its verdict as the gateway key newapi_safeguard_classifier. It never writes
-// Anthropic's safeguards or safeguard_results members: those describe
-// Anthropic's own classification, and a non-Anthropic upstream cannot honour
-// them. See docs/safeguard-classifier.md.
+// The classifier checks historical calls on ingress and reviews proposed
+// Messages tools before client execution. See docs/safeguard-classifier.md.
 package safeguard_setting
 
 import (
